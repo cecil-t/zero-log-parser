@@ -1,5 +1,6 @@
 """Classic MBB types 0x02 (High Throttle Disable, u16 thr mV), 0x31 (BMS
-Isolation Fault, u8 BMS number) and 0x3e (ten C/B int32 mV pairs), decoded
+Isolation Fault, u8 BMS number) and 0x3e (Precharge Voltages: ten C/B
+int32 mV pairs, capacitor and battery voltage), decoded
 from the layouts the classic MBB firmware's own renderer reads. Other
 payload lengths keep the raw fallback. Invented values only."""
 import logging
@@ -49,7 +50,9 @@ def _pairs(pairs):
 
 def test_precharge_pairs_decode_c_and_b():
     pairs = [(60500 + 4500 * n, 111875) for n in range(9)] + [(111875, 111812)]
-    sd = _parse(0x3e, _pairs(pairs))['structured_data']
+    entry = _parse(0x3e, _pairs(pairs))
+    assert entry['event'] == 'Precharge Voltages' and entry['log_level'] == 'INFO'
+    sd = entry['structured_data']
     assert sd['c_voltage_1_volts'] == 60.5 and sd['b_voltage_1_volts'] == 111.875
     assert sd['c_voltage_10_volts'] == 111.875 and sd['b_voltage_10_volts'] == 111.812
     assert len(sd) == 20
@@ -70,7 +73,7 @@ def test_unfilled_precharge_pairs_are_none():
 
 def test_precharge_pairs_other_lengths_stay_raw():
     entry = _parse(0x3e, b'\xb2')
-    assert entry['event'] == 'Cell Voltages' and 'structured_data' not in entry
+    assert entry['event'] == 'Precharge Voltages' and 'structured_data' not in entry
 
 
 def test_not_decoded_in_bms_files():

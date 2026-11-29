@@ -1,7 +1,7 @@
 """The level prefix ("DEBUG:", "INFO:", "ERROR:", "WARNING:") is removed with
 the space after it, and only the prefix is cut: a line whose next character
 is not a space keeps it, so a marker span tag right after the prefix stays
-intact. event_as_read keeps its earlier form. Invented text only."""
+intact, in event and in event_as_read alike. Invented text only."""
 import os
 import struct
 import sys
@@ -36,14 +36,14 @@ def _table(rows):
         Gen2._gen3_text_index_cache[key] = idx
 
 
-def test_restored_line_keeps_its_tag_and_event_as_read_is_unchanged():
+def test_restored_line_and_its_event_as_read_keep_the_tag():
     _table([('B1', [('lit', 'DEBUG: Could not read FLASH at address '), ('H', 10, 10)])])
     try:
         text = b'DEBUG:' + MARK + b'ld not read FLASH at address 0x0012ABCD'
         payload = struct.pack('<I', 161000) + bytes([0, 1]) + text + b'\x00'
         entry = Gen2.gen3_debug_message(bytearray(payload), 'BMS')
         assert entry['event'] == '{restored:  Cou}ld not read FLASH at address 0x0012ABCD'
-        assert entry['event_as_read'] == 'corrupted: 4 bytes lost}ld not read FLASH at address 0x0012ABCD'
+        assert entry['event_as_read'] == '{corrupted: 4 bytes lost}ld not read FLASH at address 0x0012ABCD'
         assert entry['restored_spans'] == [{'offset': 6, 'length': 4, 'text': ' Cou'}]
     finally:
         Gen2._gen3_text_index_cache.clear()

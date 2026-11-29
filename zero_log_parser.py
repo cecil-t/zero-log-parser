@@ -2519,7 +2519,7 @@ class Gen2:
             entry['restoration_reading'] = restored['reading']
             entry['template_id'] = restored['template_id']
             # the line as the unrestored decoder shows it (same prefix handling), original corrupted span included
-            entry['event_as_read'] = cls._debug_text_entry(rendered['display'], None, fixed_prefix_cut=True)['event']
+            entry['event_as_read'] = cls._debug_text_entry(rendered['display'], None)['event']
             if '\n' in entry['event']:
                 entry['event_has_newline'] = True
             return entry
@@ -2623,7 +2623,7 @@ class Gen2:
         return cls._gen3_text_structured(raw.decode('ascii'))
 
     @classmethod
-    def _debug_text_entry(cls, message, gen3_structured=None, fixed_prefix_cut=False):
+    def _debug_text_entry(cls, message, gen3_structured=None):
         """The content-based half of debug_message(), shared by the legacy
         path (message read from payload byte 0) and the Gen3 path (message
         from gen3_text_message()). gen3_structured, when given, is added as
@@ -2720,12 +2720,9 @@ class Gen2:
         # prefix itself is cut, so a line whose next character is not a space
         # (a marker span tag, "{corrupted: ...}" or "{restored: ...}", where
         # the marker took the space) keeps that character.
-        # fixed_prefix_cut keeps the earlier cut of one character more, for
-        # event_as_read only, which is unchanged.
         for prefix, level in (('DEBUG:', 'DEBUG'), ('INFO:', 'INFO'), ('ERROR:', 'ERROR'), ('WARNING:', 'WARNING')):
             if message.startswith(prefix):
-                cut = len(prefix) + 1 if fixed_prefix_cut else len(prefix)
-                message = message[cut:].strip()
+                message = message[len(prefix):].strip()
                 log_level = level
                 break
 
@@ -5656,8 +5653,9 @@ class Gen2:
             'conditions': 'BMS: {m}'.format(m=module_number),
         }
 
-    # Type 0x3e: ten (C, B) pairs. A pair the firmware did not fill holds -100
-    # in both values (the first pairs of a short sequence).
+    # Type 0x3e: ten (C, B) pairs, capacitor and battery voltage during
+    # precharge. A pair the firmware did not fill holds -100 in both values
+    # (the first pairs of a short sequence).
     PRECHARGE_PAIRS = 10
     PRECHARGE_PAIR_UNSET = -100
 
@@ -5665,12 +5663,11 @@ class Gen2:
     def precharge_voltage_pairs(cls, x):
         """Type 0x3e: ten pairs of int32 LE values in mV, printed by the
         classic MBB firmware's renderer as "C:%6d B:%6d" (C at offset 8n, B
-        at 8n+4), 80 bytes. The firmware's labels are kept: C and B. B is the
-        pack voltage (it agrees with the pack voltage of the nearest status
-        row); C rises towards B across the pairs and meets it as the
-        contactor closes, the shape of a precharge (inferred: the capacitor
-        voltage). A pair holding -100 in both values was not filled and is
-        None. The event keeps its existing name."""
+        at 8n+4), 80 bytes, logged as the contactor closes: the precharge
+        curve. C is the controller capacitor (bus) voltage and B the battery
+        voltage during precharge; C climbs from well below the pack to meet B
+        across the ten samples. The keys keep the firmware's letters, C and
+        B. A pair holding -100 in both values was not filled and is None."""
         if len(x) != 8 * cls.PRECHARGE_PAIRS:
             return cls.unhandled_entry_format(0x3e, x)
         structured_data = {}
@@ -5687,7 +5684,7 @@ class Gen2:
             parts.append('C{n}: {c} B{n}: {b}'.format(
                 n=n + 1, c=text_or_na(c_volt, '.3f'), b=text_or_na(b_volt, '.3f')))
         return {
-            'event': 'Cell Voltages',
+            'event': 'Precharge Voltages',
             'structured_data': structured_data,
             'conditions': ', '.join(parts),
         }
@@ -6062,7 +6059,7 @@ class Gen2:
             0x3b: "Precharge Decay Too Steep",
             0x3c: "Disarmed Status",
             0x3d: "Sevcon Failed To Fully Precharge",
-            0x3e: "Cell Voltages",
+            0x3e: "Precharge Voltages",
             0x51: "Vehicle State Telemetry",  # Type 81 (0x51)
             0x52: "Unknown Type 82",          # Type 82 (0x52) - appears in new format
             0x54: "Sensor Data",              # Type 84 (0x54)
