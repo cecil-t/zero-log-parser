@@ -4218,6 +4218,16 @@ class Gen2:
             structured_data['state_of_charge_percent'] = None
             if current_ma == 0:
                 structured_data['battery_current_amps'] = None
+        # SOC 0 on a pack of 100 V or more, whatever the unloaded cell reads:
+        # a genuine 0% reads 84-88 V and 1-3% 90-100 V, so a pack that full
+        # is not at 0%. The SOC was not reported, and a current of 0 is no
+        # reading either; any other current, and the cells, stay. (The rule
+        # reads the same fields as the one above, so the damaged-input
+        # handling of _restore_cell_rule_readings covers it.)
+        elif soc == 0 and (structured_data.get('pack_voltage_volts') or 0) >= cls.CELL_SOC_ZERO_FULL_PACK_VOLTS:
+            structured_data['state_of_charge_percent'] = None
+            if current_ma == 0:
+                structured_data['battery_current_amps'] = None
         structured_data['raw_hex'] = bytes(x).hex()
 
         conditions = (
@@ -4233,6 +4243,8 @@ class Gen2:
             'conditions': conditions,
             'structured_data': structured_data
         }
+
+    CELL_SOC_ZERO_FULL_PACK_VOLTS = 100
 
     @staticmethod
     def _cell_reading_not_reported(voltage_low, voltage_unloaded, voltage_high, soc, pack_volts):
