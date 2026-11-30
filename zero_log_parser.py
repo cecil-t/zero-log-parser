@@ -3001,6 +3001,30 @@ class Gen2:
             pack_temps=(sd.get('pack_temp_high_celsius'), sd.get('pack_temp_low_celsius')),
             temps=(sd.get('motor_temp_celsius'), sd.get('controller_temp_celsius'), sd.get('ambient_temp_celsius')))
 
+    # Riding and Disarmed rows written while part of the battery block was not:
+    # - SOC 0 on a pack of 100 V or more while both pack temperatures are the
+    #   no-reading value: the record shows the battery was not reporting, so
+    #   the SOC is no reading (the pack voltage is the MBB's own and stays).
+    #   With pack temperatures read, SOC 0 at such packs is left as read:
+    #   SOC 1-3% sits at the same pack voltages on as many rows.
+    # - a pack under 50 V next to an SOC over 10%: a pack that holds charge
+    #   cannot read that low, so the pack is no reading.
+    STATUS_SOC_ZERO_FULL_PACK_VOLTS = 100
+    STATUS_LOW_PACK_VOLTS = 50
+    STATUS_LOW_PACK_MIN_SOC = 10
+
+    @classmethod
+    def status_partly_unwritten(cls, sd, pack_temp_high_raw, pack_temp_low_raw):
+        """Apply the two rules above to a Riding or Disarmed structured_data
+        (as built); the raw pack temperature bytes tell the no-reading value
+        from a short record."""
+        soc, pack = sd.get('state_of_charge_percent'), sd.get('pack_voltage_volts')
+        no_temps = pack_temp_high_raw == cls.LEGACY_MBB_NO_TEMP_C and pack_temp_low_raw in (cls.LEGACY_MBB_NO_TEMP_C, 127)
+        if soc == 0 and pack is not None and pack >= cls.STATUS_SOC_ZERO_FULL_PACK_VOLTS and no_temps:
+            sd['state_of_charge_percent'] = None
+        elif soc is not None and soc > cls.STATUS_LOW_PACK_MIN_SOC and pack is not None and pack < cls.STATUS_LOW_PACK_VOLTS:
+            sd['pack_voltage_volts'] = None
+
     @classmethod
     def run_status(cls, x):
         mod_translate = {
@@ -3058,6 +3082,8 @@ class Gen2:
         # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld
         if cls.status_row_damaged(structured_data):
             cls.withhold_damaged_row(structured_data)
+        else:
+            cls.status_partly_unwritten(structured_data, fit('int8', x, 0x0), fit('int8', x, 0x1))
         sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
@@ -5675,6 +5701,8 @@ class Gen2:
         # vehicle-state constant stays.
         if cls.status_row_damaged(structured_data):
             cls.withhold_damaged_row(structured_data, keep=('vehicle_state',))
+        else:
+            cls.status_partly_unwritten(structured_data, fit('int8', x, 0x0), fit('int8', x, 0x1))
         sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
