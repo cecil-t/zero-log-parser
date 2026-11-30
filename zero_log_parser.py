@@ -1372,6 +1372,8 @@ class Gen2:
     # left alone: a deeply discharged pack can read that low). Such rows hold
     # shifted bytes or text from a misframed entry.
     DISCHARGE_LEVEL_DAMAGE_LIMITS = {'cell_mv': 5000, 'soc': 110, 'pack_mv': 135000, 'current_ua': 1_000_000_000}
+    DISCHARGE_LEVEL_PACK_UNWRITTEN_MV = 1000
+    DISCHARGE_LEVEL_REAL_CELL_MV = 2000
 
     @classmethod
     def discharge_level_damaged(cls, x):
@@ -1476,6 +1478,13 @@ class Gen2:
         # A damaged record: every value is withheld (null, listed in corrupted_fields)
         if cls.discharge_level_damaged(x):
             cls._withhold_payload_fields(structured_data, [k for k, v in structured_data.items() if v is not None])
+        # A pack under 1 V next to cells of 2.0 V or more: the cells are the
+        # battery's own, so the pack cannot read that low, and the value was
+        # not written. The pack becomes null; the cells stay. (No real row
+        # reads a pack between 1 and 20 V next to such cells.)
+        elif (pack_mv is not None and pack_mv < cls.DISCHARGE_LEVEL_PACK_UNWRITTEN_MV
+              and low_mv is not None and high_mv is not None and min(low_mv, high_mv) >= cls.DISCHARGE_LEVEL_REAL_CELL_MV):
+            structured_data['pack_voltage_volts'] = structured_data['pack_voltage_mv'] = None
 
         # Generate legacy conditions string for backward compatibility
         sd = structured_data
