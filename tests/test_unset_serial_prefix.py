@@ -15,7 +15,7 @@ def test_prefixes():
 def _battery_status(event, serial):
     payload = bytearray(0x14)
     payload[0], payload[1] = event, 3
-    struct.pack_into('<IIII', payload, 2, 350_000, 400_000, 300_000, 340_000)
+    struct.pack_into('<IIII', payload, 2, 110_500, 111_000, 110_000, 108_000)
     return bytes(payload) + serial + b'\x00'
 
 

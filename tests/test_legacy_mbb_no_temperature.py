@@ -46,5 +46,7 @@ def test_disable_temp_and_current_limited():
 def test_pack_low_127_with_no_high_reading():
     sd = P[0x2c](_riding(ph=-100, pl=127))['structured_data']
     assert sd['pack_temp_high_celsius'] is None and sd['pack_temp_low_celsius'] is None
-    # 127 next to a real high reading is left as decoded
-    assert P[0x2c](_riding(ph=30, pl=127))['structured_data']['pack_temp_low_celsius'] == 127
+    # 127 next to a real high reading is not the no-reading pair; past the
+    # pack temperature bound, it marks the row as damaged (every value withheld)
+    sd = P[0x2c](_riding(ph=30, pl=127))['structured_data']
+    assert sd['pack_temp_low_celsius'] is None and 'pack_temp_low_celsius' in sd['corrupted_fields']

@@ -1386,6 +1386,58 @@ class Gen2:
                 or x[0x0a] > lim['soc'] or BinaryTools.unpack('uint32', x, 0x0b) > lim['pack_mv']
                 or abs(BinaryTools.unpack('int32', x, 0x10)) > lim['current_ua'])
 
+    # The same test for the other classic battery and MBB rows: a value that
+    # no real row of the type reaches marks a record whose bytes are not its
+    # own (shifted bytes, text or another entry). Each bound sits in the gap
+    # between the real rows and the damaged ones, measured per row type over
+    # every file:
+    # - a pack, switched, module or system voltage over 135 V (real rows stop
+    #   below 120 V), or a capacitor voltage over 200 V (real rows reach about
+    #   141 V on opening; damaged ones start above 4,000 V);
+    # - a cell (or the minimum cell) over 5.0 V, or SOC over 110;
+    # - a current, a current limit or a motor current over 1,000 A (real
+    #   battery currents stop below 950 A, motor currents near 710 A, limits
+    #   near 690 A);
+    # - a precharge over 200%, or a duty cycle over 100%;
+    # - motor rpm over 10,000 (real rows stop below 8,500);
+    # - a pack temperature outside -50..90 C (real rows stay within
+    #   -48..65 C, besides the -100 C no-reading value), or a motor,
+    #   controller or ambient temperature outside -128..250 C (real rows stay
+    #   within -92..200 C);
+    # - an isolation resistance over 100,000 kOhm (real rows read at most
+    #   100) or a cell number over 28.
+    ROW_DAMAGE_LIMITS = {'volts_mv': 135000, 'capacitor_mv': 200000, 'cell_mv': 5000, 'soc': 110, 'amps': 1000, 'precharge': 200,
+                         'duty': 100, 'rpm': 10000, 'pack_temp': (-50, 90), 'temp': (-128, 250),
+                         'kohm': 100000, 'cell_number': 28}
+
+    @classmethod
+    def row_values_damaged(cls, volts_mv=(), capacitor_mv=(), cells_mv=(), socs=(), amps=(), precharge=(), duty=(), rpm=(),
+                           pack_temps=(), temps=(), kohm=(), cell_numbers=()):
+        """True when any given value (None skipped) is past its bound in
+        ROW_DAMAGE_LIMITS. Values in the record's own units: mV, %, A, rpm,
+        C, kOhm. Currents are compared by magnitude."""
+        lim = cls.ROW_DAMAGE_LIMITS
+
+        def over(values, bound, magnitude=False):
+            return any(v is not None and (abs(v) if magnitude else v) > bound for v in values)
+
+        def outside(values, bounds):
+            return any(v is not None and not bounds[0] <= v <= bounds[1] for v in values)
+
+        return (over(volts_mv, lim['volts_mv']) or over(capacitor_mv, lim['capacitor_mv'])
+                or over(cells_mv, lim['cell_mv']) or over(socs, lim['soc'])
+                or over(amps, lim['amps'], magnitude=True) or over(precharge, lim['precharge'])
+                or over(duty, lim['duty']) or over(rpm, lim['rpm']) or outside(pack_temps, lim['pack_temp'])
+                or outside(temps, lim['temp']) or over(kohm, lim['kohm']) or over(cell_numbers, lim['cell_number']))
+
+    @classmethod
+    def withhold_damaged_row(cls, structured_data, keep=()):
+        """Withhold every value of a damaged row (null, listed in
+        corrupted_fields), except the keys in keep: those that name the event
+        or are constants of the row type, not readings."""
+        cls._withhold_payload_fields(structured_data, [k for k, v in structured_data.items()
+                                                       if v is not None and k not in keep])
+
     @classmethod
     def bms_discharge_level(cls, x):
         bike_states = {
@@ -1960,6 +2012,8 @@ class Gen2:
         switched_voltage_v = none_if_any_none(lambda v: v / 1000.0, switched_voltage)
         discharge_current_a = none_if_any_none(lambda v: v / 1000.0, discharge_current)
         precharge_percent = none_if_any_none(convert_ratio_to_percent, switched_voltage, pack_voltage)
+        damaged = cls.row_values_damaged(volts_mv=(pack_voltage, switched_voltage), amps=(discharge_current_a,),
+                                         precharge=(precharge_percent,))
         # The pack voltage of the battery's own cells cannot be 0 V: a 0 there
         # was not written. With the switched voltage also 0 that is unwritten
         # too, and so is a current of 0 when all three are 0. A current next
@@ -1982,6 +2036,11 @@ class Gen2:
             'switched_voltage_mv': switched_voltage,
             'discharge_current_ma': discharge_current
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld; the
+        # state byte names the event and stays.
+        if damaged:
+            cls.withhold_damaged_row(structured_data, keep=('contactor_state',))
+        sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = (
@@ -1989,10 +2048,10 @@ class Gen2:
             'Switched V: {sv}V, '
             'Prechg Pct: {pc}%, '
             'Dischg Cur: {dc}A').format(
-                pv=text_or_na(pack_voltage_v, '6.1f'),
-                sv=text_or_na(switched_voltage_v, '6.1f'),
-                pc=text_or_na(precharge_percent, '2.0f'),
-                dc=text_or_na(discharge_current_a, '4.0f'))
+                pv=text_or_na(sd['pack_voltage_volts'], '6.1f'),
+                sv=text_or_na(sd['switched_voltage_volts'], '6.1f'),
+                pc=text_or_na(sd['precharge_percent'], '2.0f'),
+                dc=text_or_na(sd['discharge_current_amps'], '4.0f'))
 
         return {
             'event': 'Contactor was ' + ('Closed' if is_closed else 'Opened'),
@@ -2043,12 +2102,16 @@ class Gen2:
             'switched_voltage_millivolts': switched_voltage_raw,
             'voltage_difference_volts': none_if_any_none(lambda a, b: abs(a - b), pack_voltage_v, switched_voltage_v)
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld
+        if cls.row_values_damaged(volts_mv=(pack_voltage_raw, switched_voltage_raw), duty=(duty_cycle,)):
+            cls.withhold_damaged_row(structured_data)
+        sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = 'Pack V: {pv}V, Switched V: {sv}V, Duty Cycle: {dc}%'.format(
-            pv=text_or_na(pack_voltage_v, '6.1f'),
-            sv=text_or_na(switched_voltage_v, '6.1f'),
-            dc=text_or_na(duty_cycle)
+            pv=text_or_na(sd['pack_voltage_volts'], '6.1f'),
+            sv=text_or_na(sd['switched_voltage_volts'], '6.1f'),
+            dc=text_or_na(sd['duty_cycle_percent'])
         )
 
         return {
@@ -2892,6 +2955,18 @@ class Gen2:
         return len(x) >= cls.STATUS_FULL_LEN and not any(x[4:cls.STATUS_FULL_LEN])
 
     @classmethod
+    def status_row_damaged(cls, sd):
+        """The ROW_DAMAGE_LIMITS test on a decoded Riding, Disarmed or
+        Charging record (structured_data as built, the no-reading values
+        already None). The odometer is not part of it."""
+        pack = sd.get('pack_voltage_volts')
+        return cls.row_values_damaged(
+            volts_mv=(None if pack is None else pack * 1000,), socs=(sd.get('state_of_charge_percent'),),
+            amps=(sd.get('battery_current_amps'), sd.get('motor_current_amps')), rpm=(sd.get('motor_rpm'),),
+            pack_temps=(sd.get('pack_temp_high_celsius'), sd.get('pack_temp_low_celsius')),
+            temps=(sd.get('motor_temp_celsius'), sd.get('controller_temp_celsius'), sd.get('ambient_temp_celsius')))
+
+    @classmethod
     def run_status(cls, x):
         mod_translate = {
             0x00: '00',
@@ -2945,6 +3020,10 @@ class Gen2:
             'mods': mods,
             'mods_raw': mods_raw
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld
+        if cls.status_row_damaged(structured_data):
+            cls.withhold_damaged_row(structured_data)
+        sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = (
@@ -2957,18 +3036,18 @@ class Gen2:
             'AmbTemp:{ambient_temp}C, '
             'MotRPM:{rpm}, '
             'Odo:{odometer}km').format(
-                pack_temp_hi=text_or_na(pack_temp_hi),
-                pack_temp_low=text_or_na(pack_temp_low),
-                soc=text_or_na(soc, '3d'),
-                pack_voltage=text_or_na(pack_voltage, '7.3f'),
-                motor_temp=text_or_na(motor_temp, '4d'),
-                controller_temp=text_or_na(controller_temp, '4d'),
-                rpm=text_or_na(rpm, '4d'),
-                battery_current=text_or_na(battery_current, '4d'),
-                mods=text_or_na(mods),
-                motor_current=text_or_na(motor_current, '4d'),
-                ambient_temp=text_or_na(ambient_temp, '4d'),
-                odometer=text_or_na(odometer, '5d'))
+                pack_temp_hi=text_or_na(sd['pack_temp_high_celsius']),
+                pack_temp_low=text_or_na(sd['pack_temp_low_celsius']),
+                soc=text_or_na(sd['state_of_charge_percent'], '3d'),
+                pack_voltage=text_or_na(sd['pack_voltage_volts'], '7.3f'),
+                motor_temp=text_or_na(sd['motor_temp_celsius'], '4d'),
+                controller_temp=text_or_na(sd['controller_temp_celsius'], '4d'),
+                rpm=text_or_na(sd['motor_rpm'], '4d'),
+                battery_current=text_or_na(sd['battery_current_amps'], '4d'),
+                mods=text_or_na(sd['mods']),
+                motor_current=text_or_na(sd['motor_current_amps'], '4d'),
+                ambient_temp=text_or_na(sd['ambient_temp_celsius'], '4d'),
+                odometer=text_or_na(sd['odometer_km'], '5d'))
 
         return {
             'event': 'Riding',
@@ -3010,19 +3089,25 @@ class Gen2:
             'mbb_charge_enabled': mbb_charge_enabled,
             'bms_charge_enabled': False  # Always false based on message format
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld; the
+        # BMS charge-enabled constant stays.
+        if cls.status_row_damaged(structured_data):
+            cls.withhold_damaged_row(structured_data, keep=('bms_charge_enabled',))
+        sd = structured_data
+        mbb_charge_enabled = sd['mbb_charge_enabled']
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = (
             'PackTemp: h {pack_temp_hi}C, l {pack_temp_low}C, AmbTemp: {ambient_temp}C, '
             'PackSOC:{soc}%, Vpack:{pack_voltage}V, BattAmps: {battery_current}, '
             'Mods: {mods}, MbbChgEn: {mbb_chg_en}, BmsChgEn: No').format(
-                pack_temp_hi=text_or_na(pack_temp_hi),
-                pack_temp_low=text_or_na(pack_temp_low),
-                ambient_temp=text_or_na(ambient_temp),
-                soc=text_or_na(soc, '3d'),
-                pack_voltage=text_or_na(pack_voltage, '7.3f'),
-                battery_current=text_or_na(battery_current, '3d'),
-                mods=text_or_na(mods, '02b'),
+                pack_temp_hi=text_or_na(sd['pack_temp_high_celsius']),
+                pack_temp_low=text_or_na(sd['pack_temp_low_celsius']),
+                ambient_temp=text_or_na(sd['ambient_temp_celsius']),
+                soc=text_or_na(sd['state_of_charge_percent'], '3d'),
+                pack_voltage=text_or_na(sd['pack_voltage_volts'], '7.3f'),
+                battery_current=text_or_na(sd['battery_current_amps'], '3d'),
+                mods=text_or_na(sd['mods'], '02b'),
                 mbb_chg_en='n/a' if mbb_charge_enabled is None else ('Yes' if mbb_charge_enabled else 'No'))
 
         return {
@@ -5287,6 +5372,16 @@ class Gen2:
             'precharge_percent': (convert_ratio_to_percent(capacitor_volt, mod_volt)
                                   if event == 1 and capacitor_volt is not None and mod_volt is not None else None)
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld; the
+        # event and module bytes name the event and stay.
+        if cls.row_values_damaged(volts_mv=(fit('uint32', x, 0x2), fit('uint32', x, 0x6), fit('uint32', x, 0xa)),
+                                  capacitor_mv=(None if capacitor_volt is None else capacitor_raw,),
+                                  amps=(battery_current,)):
+            cls.withhold_damaged_row(structured_data, keep=('module_number', 'event_type', 'event_code'))
+        sd = structured_data
+        mod_volt, sys_max, sys_min = sd['module_voltage_volts'], sd['system_max_voltage_volts'], sd['system_min_voltage_volts']
+        capacitor_volt, battery_current = sd['capacitor_voltage_volts'], sd['battery_current_amps']
+        printable_serial_no = sd['serial_number']
 
         # Generate legacy conditions string for backward compatibility
         if event_name == opening_contactor:
@@ -5411,13 +5506,27 @@ class Gen2:
             'is_current_limited': True,
             'current_reduction_amps': none_if_any_none(lambda a, b: a - b, max_amp, limit)
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld; the
+        # current-limited flag is the row type's constant and stays. A
+        # maximum current past the bound on its own is the record's last
+        # field read past its end (in the data, records whose length byte
+        # counts one byte more than they hold, the last byte being the next
+        # entry's 0xb2): that field and the two values derived from it are
+        # withheld, and the rest stays.
+        if cls.row_values_damaged(amps=(limit,), cells_mv=(min_cell_mv,), pack_temps=(temp,)):
+            cls.withhold_damaged_row(structured_data, keep=('is_current_limited',))
+        elif cls.row_values_damaged(amps=(max_amp,)):
+            cls._withhold_payload_fields(structured_data, [k for k in ('max_current_amps', 'limit_percentage',
+                                                                       'current_reduction_amps')
+                                                           if structured_data[k] is not None])
+        sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = '{limit} A ({percent}%), MinCell: {min_cell}mV, MaxPackTemp: {temp}C'.format(
-            limit=text_or_na(limit),
-            min_cell=text_or_na(min_cell_mv),
-            temp=text_or_na(temp),
-            percent=text_or_na(limit_percentage, '.2f')
+            limit=text_or_na(sd['limit_current_amps']),
+            min_cell=text_or_na(sd['min_cell_voltage_mv']),
+            temp=text_or_na(sd['max_pack_temp_celsius']),
+            percent=text_or_na(sd['limit_percentage'], '.2f')
         )
 
         return {
@@ -5441,11 +5550,16 @@ class Gen2:
             'isolation_fault': True,
             'is_critical': none_if_any_none(lambda v: v < 500, resistance_kohms)  # Typical critical threshold
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld; the
+        # isolation-fault flag is the row type's constant and stays.
+        if cls.row_values_damaged(kohm=(resistance_kohms,), cell_numbers=(cell_number,)):
+            cls.withhold_damaged_row(structured_data, keep=('isolation_fault',))
+        sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = '{kohms} KOhms to cell {cell}'.format(
-            kohms=text_or_na(resistance_kohms),
-            cell=text_or_na(cell_number)
+            kohms=text_or_na(sd['resistance_kohms']),
+            cell=text_or_na(sd['affected_cell_number'])
         )
 
         return {
@@ -5510,6 +5624,11 @@ class Gen2:
             'modules_status': mods,
             'vehicle_state': 'disarmed'
         }
+        # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld; the
+        # vehicle-state constant stays.
+        if cls.status_row_damaged(structured_data):
+            cls.withhold_damaged_row(structured_data, keep=('vehicle_state',))
+        sd = structured_data
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = (
@@ -5522,18 +5641,18 @@ class Gen2:
             'AmbTemp:{ambient_temp}C, '
             'MotRPM:{rpm}, '
             'Odo:{odometer}km').format(
-                pack_temp_hi=text_or_na(pack_temp_hi),
-                pack_temp_low=text_or_na(pack_temp_low),
-                soc=text_or_na(soc, '3d'),
-                pack_voltage=text_or_na(pack_voltage, '03.3f'),
-                motor_temp=text_or_na(motor_temp, '4d'),
-                controller_temp=text_or_na(controller_temp, '4d'),
-                rpm=text_or_na(rpm, '4d'),
-                battery_current=text_or_na(battery_current, '4d'),
-                mods=text_or_na(mods, '02b'),
-                motor_current=text_or_na(motor_current, '4d'),
-                ambient_temp=text_or_na(ambient_temp, '4d'),
-                odometer=text_or_na(odometer, '5d'))
+                pack_temp_hi=text_or_na(sd['pack_temp_high_celsius']),
+                pack_temp_low=text_or_na(sd['pack_temp_low_celsius']),
+                soc=text_or_na(sd['state_of_charge_percent'], '3d'),
+                pack_voltage=text_or_na(sd['pack_voltage_volts'], '03.3f'),
+                motor_temp=text_or_na(sd['motor_temp_celsius'], '4d'),
+                controller_temp=text_or_na(sd['controller_temp_celsius'], '4d'),
+                rpm=text_or_na(sd['motor_rpm'], '4d'),
+                battery_current=text_or_na(sd['battery_current_amps'], '4d'),
+                mods=text_or_na(sd['modules_status'], '02b'),
+                motor_current=text_or_na(sd['motor_current_amps'], '4d'),
+                ambient_temp=text_or_na(sd['ambient_temp_celsius'], '4d'),
+                odometer=text_or_na(sd['odometer_km'], '5d'))
 
         return {
             'event': 'Disarmed',
@@ -6912,6 +7031,47 @@ class Gen2:
             changed += 1
         return changed
 
+    # The fields of a 0x4B/0x4C/0x4D record that are not readings: the FST
+    # prefix (checked before the record is decoded) and the raw bytes.
+    CELL_TELEMETRY_KEEP = frozenset(['subsecond_us', 'sequence', 'marker', 'raw_hex'])
+
+    @classmethod
+    def cell_telemetry_damaged(cls, structured_data):
+        """True when a 0x4B/0x4C/0x4D record shows a value no reading can
+        have: a cell over 5.0 V, the high cell below the low cell, a pack over
+        135 V, SOC over 110 or a current over 1,000 A (the classic Discharge
+        level bounds; real rows of every BMS firmware stop well short of
+        them). Only the values still shown count: one the page marker or a
+        page splice covered is already withheld."""
+        sd = structured_data
+        mv = {k: None if sd.get(k) is None else sd[k] * 1000 for k in
+              ('voltage_low_cell_volts', 'voltage_unloaded_cell_volts', 'voltage_high_cell_volts', 'pack_voltage_volts')}
+        low, high = mv['voltage_low_cell_volts'], mv['voltage_high_cell_volts']
+        return (cls.row_values_damaged(cells_mv=(low, high, mv['voltage_unloaded_cell_volts']),
+                                       volts_mv=(mv['pack_voltage_volts'],), socs=(sd.get('state_of_charge_percent'),),
+                                       amps=(sd.get('battery_current_amps'),))
+                or (low is not None and high is not None and high < low))
+
+    @classmethod
+    def withhold_damaged_cell_telemetry(cls, collected):
+        """For each decoded 0x4B/0x4C/0x4D entry in collected (the walk's
+        (sort_timestamp, entry_payload, entry_num) list) that
+        cell_telemetry_damaged() finds damaged: every value is withheld (null,
+        listed in corrupted_fields with any already listed), except
+        CELL_TELEMETRY_KEEP. Returns the number of entries changed."""
+        changed = 0
+        for _ts, payload, _num in collected:
+            structured_data = payload.get('structured_data')
+            if payload.get('message_type') not in ('0x4B', '0x4C', '0x4D') or not structured_data:
+                continue
+            if not cls.cell_telemetry_damaged(structured_data):
+                continue
+            names = {k for k, v in structured_data.items()
+                     if v is not None and k not in cls.CELL_TELEMETRY_KEEP and k != 'corrupted_fields'}
+            cls._withhold_payload_fields(structured_data, names | set(structured_data.get('corrupted_fields') or ()))
+            changed += 1
+        return changed
+
     @classmethod
     def collect_paged_bms_entries(cls, buf, logger, timezone_offset=None, verbosity_level=1, log_type=None, gen3_text=False,
                                   entry_spans=None):
@@ -7721,6 +7881,10 @@ class LogData(object):
                     and Gen2.is_repeated_page_layout(self.entries):
                 Gen2.withhold_spliced_fields(self.entries, collected_entries, entry_spans,
                                              Gen2._entry_parsers(dispatch_log_type, gen3_text=True))
+
+            # Cell telemetry records that show values no reading can have:
+            # every value withheld (Gen2.withhold_damaged_cell_telemetry)
+            Gen2.withhold_damaged_cell_telemetry(collected_entries)
 
             # FST/Gen3 MBB telemetry: some fields depend on the firmware
             # revision each entry was written under, which needs the whole

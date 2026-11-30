@@ -52,10 +52,10 @@ def _battery_status_payload(event):
     payload = bytearray(0x14)
     payload[0x0] = event
     payload[0x1] = 3  # module_num
-    struct.pack_into('<I', payload, 0x2, 350_000)   # mod_volt (mV)
-    struct.pack_into('<I', payload, 0x6, 400_000)   # sys_max
-    struct.pack_into('<I', payload, 0xa, 300_000)   # sys_min
-    struct.pack_into('<I', payload, 0xe, 340_000)   # capacitor_volt
+    struct.pack_into('<I', payload, 0x2, 110_500)   # mod_volt (mV)
+    struct.pack_into('<I', payload, 0x6, 111_000)   # sys_max
+    struct.pack_into('<I', payload, 0xa, 110_000)   # sys_min
+    struct.pack_into('<I', payload, 0xe, 108_000)   # capacitor_volt
     struct.pack_into('<h', payload, 0x12, 50)       # battery_current (int16)
     payload += b'SN123\x00'
     return payload
