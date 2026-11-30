@@ -1440,6 +1440,19 @@ class Gen2:
         cls._withhold_payload_fields(structured_data, [k for k, v in structured_data.items()
                                                        if v is not None and k not in keep])
 
+    # Pack temperatures of -126 C and 127 C on classic BMS rows are not
+    # readings: on every such row the same row's BMS board temperature reads
+    # 20-40 C, and no nearby row of the file reads a pack temperature within
+    # 10 C of them (no run of real values leads there). They are the only
+    # pack temperatures outside -40..69 C on Discharge level rows.
+    LEGACY_BMS_PACK_TEMP_NOT_READ = frozenset([-126, 127])
+
+    @classmethod
+    def legacy_bms_pack_temp(cls, value):
+        """A classic BMS pack temperature, or None for the -126 / 127 C
+        values that are not readings."""
+        return None if value in cls.LEGACY_BMS_PACK_TEMP_NOT_READ else value
+
     @classmethod
     def bms_discharge_level(cls, x):
         bike_states = {
@@ -1469,7 +1482,7 @@ class Gen2:
             # they read 255..242 C as uint8. The negative pack values match the
             # MBB's own (signed) pack temperatures on the same bike at the same
             # time. analysis/legacy_mbb_disarmed_current.md.
-            'pack_temp_celsius': fit('int8', x, 0x04),
+            'pack_temp_celsius': cls.legacy_bms_pack_temp(fit('int8', x, 0x04)),
             'bms_temp_celsius': fit('int8', x, 0x05),
             'pack_voltage_volts': none_if_any_none(lambda v: v / 1000.0, pack_mv),
             'pack_voltage_mv': pack_mv,  # For backward compatibility
@@ -1570,7 +1583,7 @@ class Gen2:
             'H': none_if_any_none(lambda v: v / 1000.0, high_mv),  # Convert to volts
             # Signed bytes, as in the Discharge level record: below freezing
             # they read 255..241 C as uint8.
-            'PT': fit('int8', x, 0x04),
+            'PT': cls.legacy_bms_pack_temp(fit('int8', x, 0x04)),
             'BT': fit('int8', x, 0x05),
             'SOC': fit('uint8', x, 0x0a),
             'PV': none_if_any_none(lambda v: v / 1000.0, BinaryTools.not_fill(fit('uint32', x, 0x0b), 0xffffffff))  # Convert to volts
