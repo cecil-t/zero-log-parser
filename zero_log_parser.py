@@ -2088,10 +2088,23 @@ class Gen2:
         pack_voltage_raw = fit('uint32', x, 0x01)
         switched_voltage_raw = fit('uint32', x, 0x05)
         duty_cycle = fit('uint8', x, 0x09)
+        damaged = cls.row_values_damaged(volts_mv=(pack_voltage_raw, switched_voltage_raw), duty=(duty_cycle,))
 
         # Convert millivolts to volts for display
         pack_voltage_v = none_if_any_none(lambda v: v / 1000.0, pack_voltage_raw)
         switched_voltage_v = none_if_any_none(lambda v: v / 1000.0, switched_voltage_raw)
+        # As in Contactor was Closed / Opened: the pack voltage of the
+        # battery's own cells cannot be 0 V, so a 0 there was not written.
+        # With the switched voltage also 0 that is unwritten too, and so is a
+        # duty cycle of 0 when all three are 0. A switched voltage or a duty
+        # cycle next to a 0 V pack is kept. (A damaged record is withheld whole
+        # below instead.)
+        if pack_voltage_raw == 0 and not damaged:
+            pack_voltage_raw = pack_voltage_v = None
+            if switched_voltage_raw == 0:
+                switched_voltage_raw = switched_voltage_v = None
+                if duty_cycle == 0:
+                    duty_cycle = None
 
         # Build structured data
         structured_data = {
@@ -2103,7 +2116,7 @@ class Gen2:
             'voltage_difference_volts': none_if_any_none(lambda a, b: abs(a - b), pack_voltage_v, switched_voltage_v)
         }
         # A damaged record (ROW_DAMAGE_LIMITS): every value is withheld
-        if cls.row_values_damaged(volts_mv=(pack_voltage_raw, switched_voltage_raw), duty=(duty_cycle,)):
+        if damaged:
             cls.withhold_damaged_row(structured_data)
         sd = structured_data
 
