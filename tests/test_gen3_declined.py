@@ -112,28 +112,86 @@ def _marked_record(message_type, payload, k):
     return bytearray([0xb2, len(escaped) + 2]) + escaped
 
 
-def test_record_one_byte_long_is_realigned_and_the_fields_by_the_marker_withheld():
+def test_record_one_byte_long_is_realigned_and_only_the_lost_bytes_withheld():
     # The marker over payload bytes 21-24 (battery current), starting at its
-    # first, second and last byte. Fields touching the marker span or the
-    # byte either side of it are withheld; fields after it read at their
-    # real offsets, which shows the extra byte was taken out.
+    # first, second and last byte. The marker's four bytes stood for three
+    # bytes of the record: only fields with one of those bytes are withheld.
+    # The byte before the marker and the byte after it (not an escape
+    # partner here) are the record's own, and fields after the marker read
+    # at their real offsets, which shows the extra byte was taken out.
     cases = {
-        21: {'state_of_charge_percent', 'battery_current_amps'},
-        22: {'battery_current_amps'},
-        24: {'battery_current_amps', 'bms_temperature_c', 'bms_status_word'},
+        21: ({'battery_current_amps'}, {'state_of_charge_percent': 63, 'bms_temperature_c': 31}),
+        22: ({'battery_current_amps'}, {'state_of_charge_percent': 63, 'bms_temperature_c': 31}),
+        24: ({'battery_current_amps', 'bms_temperature_c', 'bms_status_word'}, {'state_of_charge_percent': 63}),
     }
-    for k, must in cases.items():
+    for k, (withheld, shown) in cases.items():
         entry = _decode_one(_marked_record(0x4b, _cell_payload(), k))
         sd = entry['structured_data']
         assert entry['event'] == 'BMS Cell Telemetry', k
         assert len(bytes.fromhex(sd['raw_hex'])) == 43, k
-        assert must <= set(sd['corrupted_fields']), (k, sd['corrupted_fields'])
+        assert set(sd['corrupted_fields']) == withheld, (k, sd['corrupted_fields'])
         for name in sd['corrupted_fields']:
             assert sd[name] is None
+        for name, value in shown.items():
+            assert sd[name] == value, (k, name)
         assert sd['voltage_low_cell_volts'] == 3.811 and sd['voltage_high_cell_volts'] == 3.829
         assert sd['pack_voltage_volts'] == 104.567, k
         assert sd['bms_report_mode'] == 7, k
         assert sd['subsecond_us'] == 432_000 and sd['sequence'] == 17
+
+
+def _marked_before_partner(message_type, payload, k):
+    """The wire form of a record whose payload byte k is 0xb2, with the
+    marker over the three bytes before the escape pair and its 0xfe: the
+    partner 0x4d is left after the marker as a byte of its own."""
+    payload = bytearray(payload)
+    payload[k] = 0xb2
+    escaped = _escape(bytes([message_type]) + struct.pack('<I', T) + bytes(payload))
+    e = escaped.index(b'\xfe\x4d')
+    escaped[e - 3:e + 1] = MARK
+    return bytearray([0xb2, len(escaped) + 2]) + escaped
+
+
+def test_record_one_byte_long_with_an_escape_partner_after_the_marker_withholds_that_byte():
+    # Payload byte 26 (the status word's first byte) is 0xb2; the marker
+    # covers 23-25 and the escape byte, so the byte after it reads 0x4d,
+    # which may be the partner: the status word is withheld with the lost
+    # bytes' fields (current, temperature), the SOC before them is shown.
+    entry = _decode_one(_marked_before_partner(0x4b, _cell_payload(), 26))
+    sd = entry['structured_data']
+    assert set(sd['corrupted_fields']) == {'battery_current_amps', 'bms_temperature_c', 'bms_status_word'}
+    assert sd['state_of_charge_percent'] == 63 and sd['pack_voltage_volts'] == 104.567
+
+
+def test_record_one_byte_long_with_the_marker_over_the_time_reads_the_whole_payload():
+    # The escape is in the time bytes (a seconds value holding 0xb2) and the
+    # marker covers four of them: the extra byte is the first payload byte,
+    # and every payload field after it is intact.
+    t = 0x6512b2a0
+    payload = _cell_payload()
+    escaped = _escape(bytes([0x4b]) + struct.pack('<I', t) + bytes(payload))
+    e = escaped.index(b'\xfe\x4d')
+    assert e <= 4
+    escaped[1:5] = MARK
+    entry = _decode_one(bytearray([0xb2, len(escaped) + 2]) + escaped)
+    sd = entry['structured_data']
+    assert entry['event'] == 'BMS Cell Telemetry'
+    assert 'corrupted_fields' not in sd
+    _assert_cells(sd)
+    assert sd['subsecond_us'] == 432_000 and sd['sequence'] == 17
+
+
+def test_record_one_byte_long_with_the_marker_over_the_prefix_withholds_the_prefix_only():
+    # The marker over the escape pair at payload byte 1 (inside the
+    # sub-second): realigned, the lost bytes 1-3 are read as 0, the
+    # sub-second is withheld and the cell block is shown.
+    payload = _cell_payload()
+    payload[1] = 0xb2
+    entry = _decode_one(_marked_record(0x4b, payload, 1))
+    sd = entry['structured_data']
+    assert sd['corrupted_fields'] == ['subsecond_us']
+    assert sd['subsecond_us'] is None and sd['sequence'] == 17
+    _assert_cells(sd)
 
 
 def test_record_one_byte_long_with_the_marker_on_the_cell_block_of_a_0x4d():

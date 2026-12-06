@@ -6640,32 +6640,68 @@ class Gen2:
                     touched.add(path)
         return touched
 
+    # The only bytes an 0xfe escape pairs with: 0xb2 is written fe 4d and
+    # 0xfe is written fe 01 (the datasheet's byte stuffing).
+    ESCAPE_PARTNERS = frozenset([0x4d, 0x01])
+
     @classmethod
     def _repair_marker_extra_byte(cls, message_type, message, spans, entry_parser):
         """A record one byte longer than a valid length with a marker over
-        part of its payload: the marker overwrote an escape byte, so drop one
-        byte inside the marker's span, decode at the valid length and withhold
-        every field that touches the span or the byte either side of it.
-        Returns the entry, or None when the marker does not explain the
-        extra byte or the fields cannot be placed."""
+        part of it: the marker overwrote an 0xfe escape byte, so the escape's
+        partner stayed as a byte of its own. The extra byte lies inside the
+        marker, or is the partner just after it, so dropping one byte inside
+        the marker puts every byte after the marker back at its own offset.
+
+        - A whole marker inside the payload: its four bytes stood for three
+          bytes of the record, which are lost. The byte after it is the
+          record's own unless it reads 0x4d or 0x01, when it may be the
+          partner of the overwritten escape (its value then is not the
+          byte's). Only the fields with a lost byte are withheld.
+        - A whole marker over the four time bytes: the overwritten escape was
+          in the time, so the first payload byte is the last time byte (or
+          the escape's partner); it is dropped and the payload that follows
+          is intact.
+        - A marker that runs past either end of the entry body or the
+          payload: every field touching the marker's span or the byte either
+          side of it is withheld, as the exact lost bytes cannot be placed.
+
+        Lost bytes are read as 0 for the decode (a marker over the sub-second
+        prefix would otherwise push it out of range). Returns the entry, or
+        None when the marker does not explain the extra byte or the fields
+        cannot be placed."""
         if len(message) - 1 not in cls.BMS_CELL_TELEMETRY_TIERS[message_type][1]:
             return None
-        span = next(((max(lo, 0), min(hi, len(message))) for lo, hi, _ in spans
-                     if max(lo, 0) < min(hi, len(message))), None)
-        if span is None:
-            return None
-        lo, hi = span
-        realigned = bytearray(message[:lo] + message[lo + 1:])
-        entry = entry_parser(realigned)
+        inside = next(((lo, hi, whole) for lo, hi, whole in spans
+                       if max(lo, 0) < min(hi, len(message))), None)
+        if inside is None:
+            if not any(whole and (lo, hi) == (-4, 0) for lo, hi, whole in spans):
+                return None
+            realigned = bytearray(message[1:])
+            lost_lo = lost_hi = withhold_lo = withhold_hi = 0
+        else:
+            lo, hi, whole = inside
+            lo, hi = max(lo, 0), min(hi, len(message))
+            realigned = bytearray(message[:lo] + message[lo + 1:])
+            if whole and hi - lo == 4 and hi < len(message):
+                lost_lo, lost_hi = lo, lo + 3
+                withhold_lo, withhold_hi = lo, lost_hi + (message[hi] in cls.ESCAPE_PARTNERS)
+            else:
+                lost_lo, lost_hi = lo, min(hi, len(realigned))
+                withhold_lo, withhold_hi = max(lo - 1, 0), min(hi, len(realigned))
+        decoded = bytearray(realigned)
+        decoded[lost_lo:lost_hi] = bytes(lost_hi - lost_lo)
+        entry = entry_parser(decoded)
         structured_data = entry.get('structured_data')
         if not structured_data:
             return None
+        if 'raw_hex' in structured_data:
+            structured_data['raw_hex'] = bytes(realigned).hex()
         baseline = dict(cls._enumerate_structured_fields(structured_data))
-        touched = cls._fields_touching(entry_parser, realigned, max(lo - 1, 0), min(hi, len(realigned)), baseline)
+        touched = cls._fields_touching(entry_parser, decoded, withhold_lo, withhold_hi, baseline)
         if touched is None:
             return None
-        cls._restore_cell_rule_readings(structured_data, message_type, realigned,
-                                        cls._cell_rule_fields_in(message_type, max(lo - 1, 0), min(hi, len(realigned))),
+        cls._restore_cell_rule_readings(structured_data, message_type, decoded,
+                                        cls._cell_rule_fields_in(message_type, withhold_lo, withhold_hi),
                                         touched)
         cls._withhold_payload_fields(structured_data, touched)
         return entry
