@@ -19,8 +19,8 @@ def _fw(rev):
 def test_fields_at_rev_17_and_later():
     sd = Gen2.charging_state(_payload(), firmware=_fw(30), timestamp=1)['structured_data']
     assert sd['charge_voltage_target_volts'] == 117.6 and sd['charge_target_pct'] == 80
-    assert sd['charge_current_amps'] == 18.0 and sd['evse_allowed_current_amps'] == 10
-    assert sd['schedule_enabled'] is False and sd['charging_enabled'] is True and sd['evse_disconnect_flags'] == 0
+    assert sd['charge_current_a'] == 18.0 and sd['evse_allowed_current_a'] == 10
+    assert sd['schedule_charge_enabled'] is False and sd['charging_enabled'] is True and sd['evse_disconnect_flags'] == 0
     assert (sd['schedule_window_a_duration_min'], sd['schedule_window_a_start_min'],
             sd['schedule_window_b_duration_min'], sd['schedule_window_b_start_min']) == (420, 1020, 600, 1260)
     assert sd['hard_charge_voltage_target_volts'] == 106.0
@@ -31,12 +31,12 @@ def test_fields_at_rev_17_and_later():
 
 def test_charge_current_in_ma_up_to_rev_15():
     sd = Gen2.charging_state(_payload(current=12899), firmware=_fw(15), timestamp=1)['structured_data']
-    assert sd['charge_current_amps'] == 12.899
+    assert sd['charge_current_a'] == 12.899
 
 
 def test_no_firmware_context_leaves_rev_dependent_fields_none():
     sd = Gen2.charging_state(_payload())['structured_data']
-    assert sd['charge_current_amps'] is None and sd['schedule_window_b_start_min'] is None
+    assert sd['charge_current_a'] is None and sd['schedule_window_b_start_min'] is None
     assert sd['charge_target_pct'] == 80
 
 
@@ -72,6 +72,6 @@ def test_info_level_and_dispatch():
 def test_redecode_fills_the_current_from_the_file_revision():
     payload = {'message_type': '0x49', 'original_timestamp': 100}
     payload.update(Gen2.charging_state(_payload(current=21)))
-    assert payload['structured_data']['charge_current_amps'] is None
+    assert payload['structured_data']['charge_current_a'] is None
     Gen3TelemetryFirmware.redecode([(0, payload, 0)], 30)
-    assert payload['structured_data']['charge_current_amps'] == 21.0
+    assert payload['structured_data']['charge_current_a'] == 21.0

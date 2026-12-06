@@ -250,8 +250,8 @@ def test_short_0x4d_and_0x4c_decode_the_head_and_leave_the_tail_raw():
         assert entry['event'] == 'BMS Cell Telemetry', hex(message_type)
         _assert_cells(sd, pack=False)
         assert sd['bms_report_mode'] == 7
-        for name in ('pack_voltage_volts', 'cell_temperature_coldest_c', 'cell_temperature_hottest_c',
-                     'full_charge_capacity_ah', 'bms_charge_current_limit_amps'):
+        for name in ('pack_voltage_volts', 'min_cell_temp_c', 'max_cell_temp_c',
+                     'full_charge_capacity_ah', 'max_chg_amps'):
             assert name not in sd, (hex(message_type), name)
         assert sd['raw_hex'] == bytes(payload).hex()     # the tail is kept, undecoded
         kinds = {i: k for a, b, k, _ in Gen2.payload_layout(message_type, length) for i in range(a, b)}
@@ -296,7 +296,7 @@ def test_bms_system_information_decodes_with_the_header_fields_and_part_number()
         entry = Gen2.mbb_system_information(_bms_fb_payload(shift))
         assert entry['event'] == 'BMS System Information', shift
         assert entry['structured_data'] == {
-            'module_model': 'FST Test', 'part_number': '40-01234-05', 'bms_serial_number': 'tt0000zzz9999',
+            'module_model': 'FST Test', 'board_part': '40-01234-05', 'bms_serial_number': 'tt0000zzz9999',
             'bcbm_id': 'bcbm0001', 'firmware_part': '75-01234', 'firmware_rev': 21, 'firmware_build': 4321}, shift
         assert entry['conditions'].startswith('Module: FST Test, Part: 40-01234-05, ')
 

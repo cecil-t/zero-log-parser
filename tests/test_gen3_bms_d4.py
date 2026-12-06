@@ -128,12 +128,12 @@ def test_discharge_limit_is_the_word_before_the_charge_limit():
         struct.pack_into('<HH', payload, at, 1230, 123)
         out = _decode(message_type, payload)
         sd = out['structured_data']
-        assert sd['bms_discharge_current_limit_amps'] == 1230 and sd['bms_charge_current_limit_amps'] == 123
+        assert sd['max_disch_amps'] == 1230 and sd['max_chg_amps'] == 123
         assert 'ChgLim:123A, DisLim:1230A' in out['conditions']
         struct.pack_into('<H', payload, at, 0xffff)
         out = _decode(message_type, payload)
-        assert out['structured_data']['bms_discharge_current_limit_amps'] is None and 'DisLim:n/a' in out['conditions']
-    assert 'bms_discharge_current_limit_amps' not in _decode(0x4b, _payload(0x4b, 45))['structured_data']
+        assert out['structured_data']['max_disch_amps'] is None and 'DisLim:n/a' in out['conditions']
+    assert 'max_disch_amps' not in _decode(0x4b, _payload(0x4b, 45))['structured_data']
 
 
 def test_discharge_limit_under_a_page_marker_is_withheld():
@@ -141,8 +141,8 @@ def test_discharge_limit_under_a_page_marker_is_withheld():
     struct.pack_into('<HH', payload, 50, 990, 99)
     payload[48:52] = MARK
     sd = _decode_paged(0x4c, payload)['structured_data']
-    assert 'bms_discharge_current_limit_amps' in sd['corrupted_fields']
-    assert sd['bms_discharge_current_limit_amps'] is None and sd['bms_charge_current_limit_amps'] == 99
+    assert 'max_disch_amps' in sd['corrupted_fields']
+    assert sd['max_disch_amps'] is None and sd['max_chg_amps'] == 99
 
 
 # --- adjusted capacity in 0x4C ----------------------------------------------------------

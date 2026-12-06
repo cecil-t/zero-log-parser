@@ -1882,10 +1882,10 @@ class Gen2:
         if b'\x00' in chunk:
             text = chunk.split(b'\x00')[0].decode('ascii', 'replace')
             if cls.BMS_PART_NUMBER_RE.fullmatch(text):
-                structured_data['part_number'] = text
+                structured_data['board_part'] = text
         for key, value in fields.items():
             structured_data[names[key]] = value
-        labels = (('module_model', 'Module'), ('part_number', 'Part'), ('bms_serial_number', 'Serial'),
+        labels = (('module_model', 'Module'), ('board_part', 'Part'), ('bms_serial_number', 'Serial'),
                   ('bcbm_id', 'BCBM id'), ('firmware_part', 'Firmware part'), ('firmware_rev', 'Firmware rev.'))
         conditions = ', '.join(f'{label}: {structured_data[k]}' for k, label in labels if k in structured_data)
         return {
@@ -3654,23 +3654,23 @@ class Gen2:
                 'name': name_text.decode('ascii').strip(),
                 'flags': BinaryTools.unpack('uint16', record, 10),
                 'dc_output_voltage_volts': BinaryTools.unpack('uint32', record, 12) / 1000.0,
-                'dc_output_current_amps': cls.charger_current(record, 16, rev),
-                'max_charge_current_amps': cls.charger_current(record, 18, rev),
+                'dc_current_a': cls.charger_current(record, 16, rev),
+                'max_charge_current_a': cls.charger_current(record, 18, rev),
                 'max_charge_voltage_volts': BinaryTools.unpack('uint32', record, 20) / 1000.0,
-                'ac_input_current_limit_amps': BinaryTools.unpack('uint8', record, 24),
+                'cmd_in_a': BinaryTools.unpack('uint8', record, 24),
                 'charger_variant': BinaryTools.unpack('uint8', record, 25),
-                'ac_voltage_volts': BinaryTools.unpack('uint8', record, 26),
-                'ac_current_amps': cls.charger_current(record, 27, rev),
+                'ac_volts_v': BinaryTools.unpack('uint8', record, 26),
+                'ac_current_a': cls.charger_current(record, 27, rev),
                 'hertz': BinaryTools.unpack('uint8', record, 29),
-                'charger_temperature_c': cls.charger_temperature(record, rev),
+                'temp_c': cls.charger_temperature(record, rev),
                 'id': BinaryTools.unpack('uint8', record, 31),
                 'version': BinaryTools.unpack('uint16', record, 32),
                 'serial_number': BinaryTools.unpack('uint32', record, 34),
                 'charger_type_code': BinaryTools.unpack('uint16', record, 38),
                 'setpoint_voltage_volts': BinaryTools.unpack('uint32', record, 40) / 1000.0,
-                'setpoint_current_amps': cls.charger_current(record, 44, rev),
-                'setpoint_ac_input_current_amps': BinaryTools.unpack('uint16', record, 46),
-                'enabled': BinaryTools.unpack('uint8', record, 48),
+                'setpt_current_a': cls.charger_current(record, 44, rev),
+                'setpt_ac_input_a': BinaryTools.unpack('uint16', record, 46),
+                'en_flag': BinaryTools.unpack('uint8', record, 48),
                 'raw_hex': bytes(record).hex(),
             })
 
@@ -3687,10 +3687,10 @@ class Gen2:
         conditions = '; '.join(
             f"{c['name']} id {c['id']}, serial {c['serial_number']}, "
             f"version {c['version']}, {c['hertz']} Hz, "
-            f"out {c['dc_output_voltage_volts']:.3f}V {amps(c['dc_output_current_amps'])}A, "
-            f"AC {c['ac_voltage_volts']}V {amps(c['ac_current_amps'])}A, "
-            f"{temperature(c['charger_temperature_c'])}"
-            f"{'enabled' if c['enabled'] else 'disabled'}"
+            f"out {c['dc_output_voltage_volts']:.3f}V {amps(c['dc_current_a'])}A, "
+            f"AC {c['ac_volts_v']}V {amps(c['ac_current_a'])}A, "
+            f"{temperature(c['temp_c'])}"
+            f"{'enabled' if c['en_flag'] else 'disabled'}"
             for c in chargers
         )
 
@@ -3834,10 +3834,10 @@ class Gen2:
         structured_data.update({
             'charge_voltage_target_volts': BinaryTools.unpack('uint32', p, 0x00) / 1000.0,
             'charge_target_pct': None if target == cls.CHARGING_TARGET_NO_LIMIT or target > 100 else target,
-            'charge_current_amps': None if rev is None else
+            'charge_current_a': None if rev is None else
                 (current / 1000.0 if rev <= cls.CHARGER_CURRENT_MA_MAX_REV else float(current)),
             'evse_disconnect_flags': p[0x0D],
-            'schedule_enabled': flag(p[0x0E]),
+            'schedule_charge_enabled': flag(p[0x0E]),
         })
         slots = p[0x0F:0x13]
         windows = rev is not None and rev >= cls.CHARGING_SCHEDULE_MIN_REV \
@@ -3847,16 +3847,16 @@ class Gen2:
             structured_data[name] = slots[i] * cls.CHARGING_SCHEDULE_SLOT_MIN if windows else None
         structured_data.update({
             'charging_enabled': flag(p[0x13]),
-            'evse_allowed_current_amps': p[0x14],
+            'evse_allowed_current_a': p[0x14],
             'hard_charge_voltage_target_volts': None if hard == 0 else hard / 1000.0,
             'raw_hex': bytes(x).hex(),
         })
         sd = structured_data
         conditions = 'Target:%s, I:%s, Vtarget:%.1fV, Schedule:%s' % (
             'none' if sd['charge_target_pct'] is None else '%d%%' % sd['charge_target_pct'],
-            'n/a' if sd['charge_current_amps'] is None else '%gA' % sd['charge_current_amps'],
+            'n/a' if sd['charge_current_a'] is None else '%gA' % sd['charge_current_a'],
             sd['charge_voltage_target_volts'],
-            'on' if sd['schedule_enabled'] else 'off')
+            'on' if sd['schedule_charge_enabled'] else 'off')
         # a periodic record, like the 0x48 and 0x51-0x53 telemetry, not a state change
         return {'event': 'Charging State', 'conditions': conditions, 'structured_data': structured_data, 'log_level': 'INFO'}
 
@@ -3978,7 +3978,7 @@ class Gen2:
     #       of one ride its change matches the distance integrated from speed
     #       (median ratio 0.99 to 1.00 over 2 to 25 km, 2,197 pairs) and it
     #       is unchanged in 1,037 of 1,039 pairs with no movement.
-    #   err    u8 at 6 (all tiers) - snapshot_error_flag, the datasheet's
+    #   err    u8 at 6 (all tiers) - error_flags, the datasheet's
     #       error flag (1 = reads failed), kept as read. Only 0 and 1 occur.
     #       It is 1 exactly when the status byte (0x4B 10, 0x4C 14, 0x4D 18)
     #       is nonzero (6,043 of 6,043), and in 6,041 of 6,043 exactly when
@@ -4015,7 +4015,7 @@ class Gen2:
         speed = BinaryTools.unpack('int32', x, o['speed'])
         range_km = BinaryTools.unpack('uint16', x, o['range'])
         out = {
-            'snapshot_error_flag': BinaryTools.unpack('uint8', x, o['err']),
+            'error_flags': BinaryTools.unpack('uint8', x, o['err']),
             'state_of_charge_percent': BinaryTools.unpack('uint8', x, o['soc']),
             'pack_voltage_volts': pv / 1000.0 if pv else None,
             'battery_current_amps': BinaryTools.unpack('int32', x, o['pi']) / 1000.0 if pv else None,
@@ -4031,7 +4031,7 @@ class Gen2:
                 else:
                     out[name] = cls.telemetry_temperature(x, o[key], 128)
         if 'mods' in o:
-            out['bms_modules_on_can'] = BinaryTools.unpack('uint8', x, o['mods'])
+            out['num_can_modules'] = BinaryTools.unpack('uint8', x, o['mods'])
         if 'odo' in o:
             out['odometer_low_byte'] = BinaryTools.unpack('uint8', x, o['odo'])
 
@@ -4345,8 +4345,8 @@ class Gen2:
 
         if key in cls.BMS_CELL_TEMPERATURE_OFFSETS:
             coldest_at, hottest_at = cls.BMS_CELL_TEMPERATURE_OFFSETS[key]
-            data['cell_temperature_coldest_c'] = temperature_at(coldest_at)
-            data['cell_temperature_hottest_c'] = temperature_at(hottest_at)
+            data['min_cell_temp_c'] = temperature_at(coldest_at)
+            data['max_cell_temp_c'] = temperature_at(hottest_at)
 
         if key in cls.BMS_CAPACITY_OFFSETS:
             for name, at in zip(('full_charge_capacity_ah', 'full_charge_capacity_twin_ah'),
@@ -4357,11 +4357,11 @@ class Gen2:
 
         if key in cls.BMS_CHARGE_LIMIT_OFFSETS:
             limit = BinaryTools.unpack('uint16', x, cls.BMS_CHARGE_LIMIT_OFFSETS[key])
-            data['bms_charge_current_limit_amps'] = None if limit in cls.BMS_U16_SENTINELS else limit
+            data['max_chg_amps'] = None if limit in cls.BMS_U16_SENTINELS else limit
 
         if key in cls.BMS_DISCHARGE_LIMIT_OFFSETS:
             limit = BinaryTools.unpack('uint16', x, cls.BMS_DISCHARGE_LIMIT_OFFSETS[key])
-            data['bms_discharge_current_limit_amps'] = None if limit in cls.BMS_U16_SENTINELS else limit
+            data['max_disch_amps'] = None if limit in cls.BMS_U16_SENTINELS else limit
 
         if key in cls.BMS_SOC_MEAS_DISCH_OFFSETS:
             value = byte_at(cls.BMS_SOC_MEAS_DISCH_OFFSETS[key])
@@ -4372,8 +4372,8 @@ class Gen2:
             data['cell_imbalance_mv'] = None if BinaryTools.unpack('uint16', x, at) in cls.BMS_U16_SENTINELS \
                 else BinaryTools.unpack('int16', x, at)
 
-        for name, text in (('bms_temperature_c', 'Tbms'), ('cell_temperature_hottest_c', 'Tcellmax'),
-                           ('cell_temperature_coldest_c', 'Tcellmin')):
+        for name, text in (('bms_temperature_c', 'Tbms'), ('max_cell_temp_c', 'Tcellmax'),
+                           ('min_cell_temp_c', 'Tcellmin')):
             if name in data:
                 conditions.append(f"{text}:{'n/a' if data[name] is None else data[name]}C")
         if 'lowest_cell_index' in data:
@@ -4382,11 +4382,11 @@ class Gen2:
         if 'full_charge_capacity_ah' in data:
             v = data['full_charge_capacity_ah']
             conditions.append(f"Cap:{'n/a' if v is None else format(v, '.3f')}Ah")
-        if 'bms_charge_current_limit_amps' in data:
-            v = data['bms_charge_current_limit_amps']
+        if 'max_chg_amps' in data:
+            v = data['max_chg_amps']
             conditions.append(f"ChgLim:{'n/a' if v is None else v}A")
-        if 'bms_discharge_current_limit_amps' in data:
-            v = data['bms_discharge_current_limit_amps']
+        if 'max_disch_amps' in data:
+            v = data['max_disch_amps']
             conditions.append(f"DisLim:{'n/a' if v is None else v}A")
         if 'cell_imbalance_mv' in data:
             v = data['cell_imbalance_mv']
@@ -4662,11 +4662,11 @@ class Gen2:
     # 0x52 / 0x53 only (decoded in vehicle_state_telemetry_tier; names from
     # John Myers' (atomicdog) Gen3 datasheet, periodic_medium2/large2;
     # evidence in analysis/gen3_mbb_partials.md section 5):
-    #   tag-29  u8 - snapshot_flags, the datasheet's freeze flags byte, kept
+    #   tag-29  u8 - freeze_med2_flags, the datasheet's freeze flags byte, kept
     #       as the value read. Bit 0x20 is set only outside RUN and always
     #       with speed 0 (the datasheet: speed not valid); bit 0x80 exactly
     #       when no contactor is closed; bit 0x40 is not identified.
-    #   tag-33  u8, 0x53 at 95 bytes only - snapshot_error_flags, the
+    #   tag-33  u8, 0x53 at 95 bytes only - freeze_med2_err, the
     #       datasheet's freeze error byte: 0xc0 exactly when no BMS module is
     #       on CAN, else 0 (at 99 bytes the same byte is constant 0).
     #   modules / contactors  u8 - BMS modules on CAN (1 or 2, fixed per
@@ -4676,11 +4676,11 @@ class Gen2:
     #       21) are the codes of the MBB's "controller warning N" text. No
     #       code table is known.
     TELEMETRY_TIER_FLAG_FIELDS = {
-        (0x52, 81): {-29: 'snapshot_flags'},
-        (0x52, 85): {-29: 'snapshot_flags'},
-        (0x53, 93): {-29: 'snapshot_flags', -33: 'snapshot_error_flags'},
-        (0x53, 95): {-29: 'snapshot_flags', -33: 'snapshot_error_flags'},
-        (0x53, 99): {-29: 'snapshot_flags'},
+        (0x52, 81): {-29: 'freeze_med2_flags'},
+        (0x52, 85): {-29: 'freeze_med2_flags'},
+        (0x53, 93): {-29: 'freeze_med2_flags', -33: 'freeze_med2_err'},
+        (0x53, 95): {-29: 'freeze_med2_flags', -33: 'freeze_med2_err'},
+        (0x53, 99): {-29: 'freeze_med2_flags'},
     }
     # 0x52 at 81 bytes, tag+41 (payload 80), the datasheet's
     # bms_lowest_dis_allow position: on MBB firmware rev 15 and earlier it
@@ -4786,7 +4786,7 @@ class Gen2:
     )
     TELEMETRY_TAIL_WIDTHS = {'aux': (3, 'battery_12v_volts'), 'counter': (3, 'distance_km'),
                              'speed': (4, 'speed_kmh'), 'range': (2, 'range_km'),
-                             'modules': (1, 'bms_modules_on_can'), 'contactors': (1, 'contactors_closed'),
+                             'modules': (1, 'num_can_modules'), 'contactors': (1, 'num_contactors_closed'),
                              'fault': (1, 'controller_fault_code')}
     VEHICLE_STATE_TELEMETRY_LENGTHS = (64, 68)
     BMS_STORAGE_STATS_LENGTH = 10
@@ -4822,12 +4822,12 @@ class Gen2:
             (10, 12, 'unknown', 'not understood yet (EVSE pilot current per the datasheet)'),
             (12, 13, 'field', 'charge_target_pct'),
             (13, 15, 'unknown', 'not understood yet (charger output current per the datasheet)'),
-            (15, 19, 'field', 'charge_current_amps'),
+            (15, 19, 'field', 'charge_current_a'),
             (19, 20, 'field', 'evse_disconnect_flags'),
-            (20, 21, 'field', 'schedule_enabled'),
+            (20, 21, 'field', 'schedule_charge_enabled'),
             (21, 25, 'field', 'schedule windows'),
             (25, 26, 'field', 'charging_enabled'),
-            (26, 27, 'field', 'evse_allowed_current_amps'),
+            (26, 27, 'field', 'evse_allowed_current_a'),
             (27, 31, 'field', 'hard_charge_voltage_target_volts'),
         ),
         (0x26, 6): (
@@ -4903,7 +4903,7 @@ class Gen2:
             (0, 4, 'field', 'subsecond_us'),
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
-            (6, 7, 'field', 'snapshot_error_flag'),
+            (6, 7, 'field', 'error_flags'),
             (7, 10, 'reserved', 'constant 0x00 in all 5405 marker-free accepted entries'),
             (10, 11, 'unknown', 'not understood yet'),
             (11, 14, 'reserved', 'constant 0x00 in all 5405 marker-free accepted entries'),
@@ -4956,11 +4956,11 @@ class Gen2:
             (42, 43, 'field', 'bms_report_mode'),
             (43, 46, 'field', 'pack_voltage_volts'),
             (46, 47, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
-            (47, 48, 'field', 'cell_temperature_coldest_c'),
-            (48, 49, 'field', 'cell_temperature_hottest_c'),
+            (47, 48, 'field', 'min_cell_temp_c'),
+            (48, 49, 'field', 'max_cell_temp_c'),
             (49, 50, 'field', 'soc_meas_disch_pct'),
-            (50, 52, 'field', 'bms_discharge_current_limit_amps'),
-            (52, 54, 'field', 'bms_charge_current_limit_amps'),
+            (50, 52, 'field', 'max_disch_amps'),
+            (52, 54, 'field', 'max_chg_amps'),
             (54, 57, 'field', 'full_charge_capacity_ah'),
             (57, 58, 'reserved', 'constant 0x00 in all 2448 of 4866 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
             (58, 59, 'unknown', 'not understood yet'),
@@ -4987,11 +4987,11 @@ class Gen2:
             (46, 47, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (47, 48, 'field', 'lowest_cell_index'),
             (48, 49, 'field', 'highest_cell_index'),
-            (49, 50, 'field', 'cell_temperature_coldest_c'),
-            (50, 51, 'field', 'cell_temperature_hottest_c'),
+            (49, 50, 'field', 'min_cell_temp_c'),
+            (50, 51, 'field', 'max_cell_temp_c'),
             (51, 52, 'field', 'soc_meas_disch_pct'),
-            (52, 54, 'field', 'bms_discharge_current_limit_amps'),
-            (54, 56, 'field', 'bms_charge_current_limit_amps'),
+            (52, 54, 'field', 'max_disch_amps'),
+            (54, 56, 'field', 'max_chg_amps'),
             (56, 59, 'field', 'full_charge_capacity_ah'),
             (59, 60, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (60, 61, 'unknown', 'not understood yet'),
@@ -5001,7 +5001,7 @@ class Gen2:
             (0, 4, 'field', 'subsecond_us'),
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
-            (6, 7, 'field', 'snapshot_error_flag'),
+            (6, 7, 'field', 'error_flags'),
             (7, 10, 'reserved', 'constant 0x00 in all 334 marker-free accepted entries'),
             (10, 15, 'unknown', 'not understood yet'),
             (15, 18, 'reserved', 'constant 0x00 in all 334 marker-free accepted entries'),
@@ -5021,7 +5021,7 @@ class Gen2:
             (62, 66, 'field', 'inverter_temp_c'),
             (66, 70, 'field', 'pack_temperature_warmest_c'),
             (70, 74, 'field', 'pack_temperature_coldest_c'),
-            (74, 75, 'field', 'bms_modules_on_can'),
+            (74, 75, 'field', 'num_can_modules'),
             (75, 76, 'reserved', 'constant 0x01 in all 334 marker-free accepted entries'),
             (76, 77, 'field', 'odometer_low_byte'),
         ),
@@ -5069,11 +5069,11 @@ class Gen2:
             (46, 47, 'field', 'bms_report_mode'),
             (47, 50, 'field', 'pack_voltage_volts'),
             (50, 51, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
-            (51, 52, 'field', 'cell_temperature_coldest_c'),
-            (52, 53, 'field', 'cell_temperature_hottest_c'),
+            (51, 52, 'field', 'min_cell_temp_c'),
+            (52, 53, 'field', 'max_cell_temp_c'),
             (53, 54, 'field', 'soc_meas_disch_pct'),
-            (54, 56, 'field', 'bms_discharge_current_limit_amps'),
-            (56, 58, 'field', 'bms_charge_current_limit_amps'),
+            (54, 56, 'field', 'max_disch_amps'),
+            (56, 58, 'field', 'max_chg_amps'),
             (58, 61, 'field', 'full_charge_capacity_ah'),
             (61, 62, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (62, 63, 'unknown', 'not understood yet'),
@@ -5105,11 +5105,11 @@ class Gen2:
             (50, 51, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (51, 52, 'field', 'lowest_cell_index'),
             (52, 53, 'field', 'highest_cell_index'),
-            (53, 54, 'field', 'cell_temperature_coldest_c'),
-            (54, 55, 'field', 'cell_temperature_hottest_c'),
+            (53, 54, 'field', 'min_cell_temp_c'),
+            (54, 55, 'field', 'max_cell_temp_c'),
             (55, 56, 'field', 'soc_meas_disch_pct'),
-            (56, 58, 'field', 'bms_discharge_current_limit_amps'),
-            (58, 60, 'field', 'bms_charge_current_limit_amps'),
+            (56, 58, 'field', 'max_disch_amps'),
+            (58, 60, 'field', 'max_chg_amps'),
             (60, 63, 'field', 'full_charge_capacity_ah'),
             (63, 64, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (64, 65, 'unknown', 'not understood yet'),
@@ -5121,7 +5121,7 @@ class Gen2:
             (0, 4, 'field', 'subsecond_us'),
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
-            (6, 7, 'field', 'snapshot_error_flag'),
+            (6, 7, 'field', 'error_flags'),
             (7, 10, 'reserved', 'constant 0x00 in all 304 marker-free accepted entries'),
             (10, 19, 'unknown', 'not understood yet'),
             (19, 22, 'reserved', 'constant 0x00 in all 304 marker-free accepted entries'),
@@ -5181,23 +5181,23 @@ class Gen2:
         (0, 10, 'field', 'chargers.name'),
         (10, 12, 'field', 'chargers.flags'),
         (12, 16, 'field', 'chargers.dc_output_voltage_volts'),
-        (16, 18, 'field', 'chargers.dc_output_current_amps'),
-        (18, 20, 'field', 'chargers.max_charge_current_amps'),
+        (16, 18, 'field', 'chargers.dc_current_a'),
+        (18, 20, 'field', 'chargers.max_charge_current_a'),
         (20, 24, 'field', 'chargers.max_charge_voltage_volts'),
-        (24, 25, 'field', 'chargers.ac_input_current_limit_amps'),
+        (24, 25, 'field', 'chargers.cmd_in_a'),
         (25, 26, 'field', 'chargers.charger_variant'),
-        (26, 27, 'field', 'chargers.ac_voltage_volts'),
-        (27, 29, 'field', 'chargers.ac_current_amps'),
+        (26, 27, 'field', 'chargers.ac_volts_v'),
+        (27, 29, 'field', 'chargers.ac_current_a'),
         (29, 30, 'field', 'chargers.hertz'),
-        (30, 31, 'field', 'chargers.charger_temperature_c'),
+        (30, 31, 'field', 'chargers.temp_c'),
         (31, 32, 'field', 'chargers.id'),
         (32, 34, 'field', 'chargers.version'),
         (34, 38, 'field', 'chargers.serial_number'),
         (38, 40, 'field', 'chargers.charger_type_code'),
         (40, 44, 'field', 'chargers.setpoint_voltage_volts'),
-        (44, 46, 'field', 'chargers.setpoint_current_amps'),
-        (46, 48, 'field', 'chargers.setpoint_ac_input_current_amps'),
-        (48, 49, 'field', 'chargers.enabled'),
+        (44, 46, 'field', 'chargers.setpt_current_a'),
+        (46, 48, 'field', 'chargers.setpt_ac_input_a'),
+        (48, 49, 'field', 'chargers.en_flag'),
     )
 
     @classmethod
@@ -5547,9 +5547,9 @@ class Gen2:
         for key in ('modules', 'contactors', 'fault'):
             if key in tail:
                 structured_data[cls.TELEMETRY_TAIL_WIDTHS[key][1]] = BinaryTools.unpack('uint8', x, tag_offset + tail[key])
-        if 'bms_modules_on_can' in structured_data:
-            extended_conditions += (f", BMS modules/contactors:{structured_data['bms_modules_on_can']}"
-                                    f"/{structured_data['contactors_closed']}")
+        if 'num_can_modules' in structured_data:
+            extended_conditions += (f", BMS modules/contactors:{structured_data['num_can_modules']}"
+                                    f"/{structured_data['num_contactors_closed']}")
         if 'controller_fault_code' in structured_data:
             extended_conditions += f", controller code:{structured_data['controller_fault_code']}"
         if (message_type, len(x)) in cls.TELEMETRY_COLDEST_REPEAT:

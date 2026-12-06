@@ -142,8 +142,8 @@ def test_0x53_at_93_bytes_reads_the_95_byte_tail_without_its_last_two_bytes():
     sd95 = _decode(0x53, full)['structured_data']
     sd93 = _decode(0x53, full[:93])['structured_data']
     assert 'battery_12v_volts' not in sd93
-    for key in ('distance_km', 'speed_kmh', 'range_km', 'bms_modules_on_can', 'contactors_closed',
-                'controller_fault_code', 'snapshot_flags', 'snapshot_error_flags'):
+    for key in ('distance_km', 'speed_kmh', 'range_km', 'num_can_modules', 'num_contactors_closed',
+                'controller_fault_code', 'freeze_med2_flags', 'freeze_med2_err'):
         assert key in sd93 and sd93[key] == sd95[key], key
 
 

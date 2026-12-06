@@ -199,18 +199,18 @@ def test_record_measurements_decode_in_amps_from_rev_16():
     out = Gen2.charger_info(_payload(rec), firmware=Gen3TelemetryFirmware(16), timestamp=1_600_000_000)
     c = out['structured_data']['chargers'][0]
     assert c['dc_output_voltage_volts'] == 109.875
-    assert c['dc_output_current_amps'] == 23.0
-    assert c['max_charge_current_amps'] == 4321.0
+    assert c['dc_current_a'] == 23.0
+    assert c['max_charge_current_a'] == 4321.0
     assert c['max_charge_voltage_volts'] == 121.0
-    assert c['ac_input_current_limit_amps'] == 13
+    assert c['cmd_in_a'] == 13
     assert c['charger_variant'] == 42
-    assert c['ac_voltage_volts'] == 229
-    assert c['ac_current_amps'] == 9.0
+    assert c['ac_volts_v'] == 229
+    assert c['ac_current_a'] == 9.0
     assert c['charger_type_code'] == 31
     assert c['setpoint_voltage_volts'] == 114.25
-    assert c['setpoint_current_amps'] == 31.0
-    assert c['setpoint_ac_input_current_amps'] == 14
-    assert c['enabled'] == 1
+    assert c['setpt_current_a'] == 31.0
+    assert c['setpt_ac_input_a'] == 14
+    assert c['en_flag'] == 1
     assert 'out 109.875V 23A' in out['conditions'] and 'AC 229V 9A' in out['conditions']
     assert out['conditions'].endswith('enabled')
 
@@ -218,10 +218,10 @@ def test_record_measurements_decode_in_amps_from_rev_16():
 def test_record_currents_are_milliamps_up_to_rev_15():
     rec = _measured_record((23456, 9870, 65535))
     c = Gen2.charger_info(_payload(rec), firmware=Gen3TelemetryFirmware(15), timestamp=1)['structured_data']['chargers'][0]
-    assert (c['dc_output_current_amps'], c['ac_current_amps'], c['setpoint_current_amps']) == (23.456, 9.87, 65.535)
-    assert c['max_charge_current_amps'] == 4.321
+    assert (c['dc_current_a'], c['ac_current_a'], c['setpt_current_a']) == (23.456, 9.87, 65.535)
+    assert c['max_charge_current_a'] == 4.321
     # the set-point AC input current is whole amps on every revision
-    assert c['setpoint_ac_input_current_amps'] == 14
+    assert c['setpt_ac_input_a'] == 14
 
 
 def test_record_currents_are_withheld_without_a_known_revision():
@@ -229,8 +229,8 @@ def test_record_currents_are_withheld_without_a_known_revision():
     for firmware in (None, Gen3TelemetryFirmware(None), Gen3TelemetryFirmware('Unknown')):
         out = Gen2.charger_info(_payload(rec), firmware=firmware, timestamp=1)
         c = out['structured_data']['chargers'][0]
-        assert c['dc_output_current_amps'] is None and c['ac_current_amps'] is None and c['setpoint_current_amps'] is None
-        assert c['max_charge_current_amps'] is None
+        assert c['dc_current_a'] is None and c['ac_current_a'] is None and c['setpt_current_a'] is None
+        assert c['max_charge_current_a'] is None
         assert c['dc_output_voltage_volts'] == 109.875           # the rest does not depend on the revision
         assert 'out 109.875V n/aA' in out['conditions']
 
@@ -239,7 +239,7 @@ def test_disabled_charger_is_named_in_conditions():
     rec = _measured_record((0, 0, 0))
     rec[48] = 0
     out = Gen2.charger_info(_payload(rec), firmware=Gen3TelemetryFirmware(30), timestamp=1)
-    assert out['structured_data']['chargers'][0]['enabled'] == 0
+    assert out['structured_data']['chargers'][0]['en_flag'] == 0
     assert out['conditions'].endswith('disabled')
 
 
@@ -248,7 +248,7 @@ def test_second_record_reads_its_own_measurements():
     second = _measured_record((11, 6, 21), charger_id=0x11, fill=9)
     struct.pack_into('<I', second, 12, 110001)
     sd = Gen2.charger_info(_payload(first, second), firmware=Gen3TelemetryFirmware(20), timestamp=1)['structured_data']
-    assert [c['dc_output_current_amps'] for c in sd['chargers']] == [10.0, 11.0]
+    assert [c['dc_current_a'] for c in sd['chargers']] == [10.0, 11.0]
     assert [c['dc_output_voltage_volts'] for c in sd['chargers']] == [109.875, 110.001]
 
 
@@ -261,10 +261,10 @@ def _collected(payload, timestamp):
 def test_redecode_fills_the_currents_from_the_header_revision():
     rec = _measured_record((23, 9, 31))
     collected = [_collected(_payload(rec), 1_600_000_000)]
-    assert collected[0][1]['structured_data']['chargers'][0]['dc_output_current_amps'] is None
+    assert collected[0][1]['structured_data']['chargers'][0]['dc_current_a'] is None
     Gen3TelemetryFirmware.redecode(collected, 30)
     c = collected[0][1]['structured_data']['chargers'][0]
-    assert c['dc_output_current_amps'] == 23.0 and c['raw_hex'] == bytes(rec).hex()
+    assert c['dc_current_a'] == 23.0 and c['raw_hex'] == bytes(rec).hex()
     assert collected[0][1]['structured_data']['subsecond_us'] == 250000
 
 
@@ -278,7 +278,7 @@ def test_redecode_uses_the_revision_before_a_firmware_update():
     rec = _measured_record((23456, 9870, 30000))
     collected = [_collected(_payload(rec), 1_600_000_000), (1_600_000_500, update_entry, 2)]
     Gen3TelemetryFirmware.redecode(collected, 16)
-    assert collected[0][1]['structured_data']['chargers'][0]['dc_output_current_amps'] == 23.456
+    assert collected[0][1]['structured_data']['chargers'][0]['dc_current_a'] == 23.456
 
 
 def test_redecode_leaves_marker_damaged_charger_entries_alone():
@@ -287,7 +287,7 @@ def test_redecode_leaves_marker_damaged_charger_entries_alone():
     collected[0][1]['structured_data']['corrupted_fields'] = ['chargers.0.serial_number']
     Gen3TelemetryFirmware.redecode(collected, 30)
     sd = collected[0][1]['structured_data']
-    assert sd['chargers'][0]['dc_output_current_amps'] is None and sd['corrupted_fields'] == ['chargers.0.serial_number']
+    assert sd['chargers'][0]['dc_current_a'] is None and sd['corrupted_fields'] == ['chargers.0.serial_number']
 
 
 def _temperature(raw, rev, enabled=1):
@@ -298,22 +298,22 @@ def _temperature(raw, rev, enabled=1):
 
 
 def test_charger_temperature_is_u8_plus_50_up_to_rev_15():
-    assert _temperature(77, 15)['structured_data']['chargers'][0]['charger_temperature_c'] == 27
-    assert _temperature(98, 6)['structured_data']['chargers'][0]['charger_temperature_c'] == 48
+    assert _temperature(77, 15)['structured_data']['chargers'][0]['temp_c'] == 27
+    assert _temperature(98, 6)['structured_data']['chargers'][0]['temp_c'] == 48
     # unsigned: a raw value of 0x90 is 94 C, not a negative reading
-    assert _temperature(0x90, 11)['structured_data']['chargers'][0]['charger_temperature_c'] == 94
+    assert _temperature(0x90, 11)['structured_data']['chargers'][0]['temp_c'] == 94
 
 
 def test_charger_temperature_is_signed_c_on_rev_16_to_19_and_39_on():
     for rev in (16, 19, 39, 44, 60):
-        assert _temperature(33, rev)['structured_data']['chargers'][0]['charger_temperature_c'] == 33
-        assert _temperature(0xf6, rev)['structured_data']['chargers'][0]['charger_temperature_c'] == -10
+        assert _temperature(33, rev)['structured_data']['chargers'][0]['temp_c'] == 33
+        assert _temperature(0xf6, rev)['structured_data']['chargers'][0]['temp_c'] == -10
 
 
 def test_charger_temperature_is_signed_c_minus_50_on_rev_20_to_38():
     for rev in (20, 29, 38):
-        assert _temperature(0xf1, rev)['structured_data']['chargers'][0]['charger_temperature_c'] == 35
-        assert _temperature(12, rev)['structured_data']['chargers'][0]['charger_temperature_c'] == 62
+        assert _temperature(0xf1, rev)['structured_data']['chargers'][0]['temp_c'] == 35
+        assert _temperature(12, rev)['structured_data']['chargers'][0]['temp_c'] == 62
 
 
 def test_charger_temperature_is_withheld_without_a_known_revision():
@@ -321,17 +321,17 @@ def test_charger_temperature_is_withheld_without_a_known_revision():
     rec[30] = 40
     for firmware in (None, Gen3TelemetryFirmware(None)):
         out = Gen2.charger_info(_payload(rec), firmware=firmware, timestamp=1)
-        assert out['structured_data']['chargers'][0]['charger_temperature_c'] is None
+        assert out['structured_data']['chargers'][0]['temp_c'] is None
         assert 'temp' not in out['conditions']
 
 
 def test_the_25_c_default_is_withheld_only_in_a_disabled_record():
     # the default each band's encoding gives 25 C: raw 75 (rev <= 15), 25 (rev 16-19, 39+), 0xe7 = -25 (rev 20-38)
     for raw, rev in ((75, 13), (25, 18), (0xe7, 33), (25, 42)):
-        assert _temperature(raw, rev, enabled=0)['structured_data']['chargers'][0]['charger_temperature_c'] is None
-        assert _temperature(raw, rev, enabled=1)['structured_data']['chargers'][0]['charger_temperature_c'] == 25
+        assert _temperature(raw, rev, enabled=0)['structured_data']['chargers'][0]['temp_c'] is None
+        assert _temperature(raw, rev, enabled=1)['structured_data']['chargers'][0]['temp_c'] == 25
     # any other reading in a disabled record is kept
-    assert _temperature(0xdb, 30, enabled=0)['structured_data']['chargers'][0]['charger_temperature_c'] == 13
+    assert _temperature(0xdb, 30, enabled=0)['structured_data']['chargers'][0]['temp_c'] == 13
 
 
 def test_charger_temperature_is_named_in_conditions():
@@ -346,7 +346,7 @@ def test_second_record_reads_its_own_temperature():
     second = _measured_record((11, 6, 21), charger_id=0x11, fill=9)
     first[30], second[30] = 91, 88
     sd = Gen2.charger_info(_payload(first, second), firmware=Gen3TelemetryFirmware(9), timestamp=1)['structured_data']
-    assert [c['charger_temperature_c'] for c in sd['chargers']] == [41, 38]
+    assert [c['temp_c'] for c in sd['chargers']] == [41, 38]
 
 
 def test_redecode_reads_the_temperature_under_the_revision_before_an_update():
@@ -358,9 +358,9 @@ def test_redecode_reads_the_temperature_under_the_revision_before_an_update():
     rec = _measured_record((10, 5, 20))
     rec[30] = 0xf6
     collected = [_collected(_payload(rec), 1_700_000_000), (1_700_000_500, update_entry, 2)]
-    assert collected[0][1]['structured_data']['chargers'][0]['charger_temperature_c'] is None
+    assert collected[0][1]['structured_data']['chargers'][0]['temp_c'] is None
     Gen3TelemetryFirmware.redecode(collected, 39)
-    assert collected[0][1]['structured_data']['chargers'][0]['charger_temperature_c'] == 40
+    assert collected[0][1]['structured_data']['chargers'][0]['temp_c'] == 40
     later = [_collected(_payload(rec), 1_700_001_000), (1_700_000_500, update_entry, 2)]
     Gen3TelemetryFirmware.redecode(later, 39)
-    assert later[0][1]['structured_data']['chargers'][0]['charger_temperature_c'] == -10
+    assert later[0][1]['structured_data']['chargers'][0]['temp_c'] == -10

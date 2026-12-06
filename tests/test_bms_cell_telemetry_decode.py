@@ -120,7 +120,7 @@ def test_temperature_fields_exist_now_that_paired_mbb_files_confirm_them():
         assert 'bms_temperature_c' in out['structured_data']
     for message_type in (0x4c, 0x4d):
         sd = Gen2.bms_cell_telemetry(message_type, _payload(message_type))['structured_data']
-        assert 'cell_temperature_hottest_c' in sd and 'cell_temperature_coldest_c' in sd
+        assert 'max_cell_temp_c' in sd and 'min_cell_temp_c' in sd
 
 
 def test_raw_hex_preserves_the_whole_payload():

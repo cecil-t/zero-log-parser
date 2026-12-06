@@ -17,14 +17,14 @@ def _payload(bms_t, cold, hot):
 
 def test_below_freezing():
     sd = Gen2.bms_cell_telemetry(0x4c, _payload(0xfe, 0xfd, 0xfc))['structured_data']
-    assert (sd['bms_temperature_c'], sd['cell_temperature_coldest_c'], sd['cell_temperature_hottest_c']) == (-2, -3, -4)
+    assert (sd['bms_temperature_c'], sd['min_cell_temp_c'], sd['max_cell_temp_c']) == (-2, -3, -4)
 
 
 def test_fill_bytes_stay_none():
     sd = Gen2.bms_cell_telemetry(0x4c, _payload(0xf0, 0xff, 0xf0))['structured_data']
-    assert sd['bms_temperature_c'] is None and sd['cell_temperature_coldest_c'] is None
+    assert sd['bms_temperature_c'] is None and sd['min_cell_temp_c'] is None
 
 
 def test_above_freezing_unchanged():
     sd = Gen2.bms_cell_telemetry(0x4c, _payload(24, 20, 23))['structured_data']
-    assert (sd['bms_temperature_c'], sd['cell_temperature_coldest_c'], sd['cell_temperature_hottest_c']) == (24, 20, 23)
+    assert (sd['bms_temperature_c'], sd['min_cell_temp_c'], sd['max_cell_temp_c']) == (24, 20, 23)

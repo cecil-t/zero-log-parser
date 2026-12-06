@@ -115,7 +115,7 @@ def test_real_bms_payload_decodes_as_bms_system_information():
     e = Gen2.mbb_system_information(REAL_BMS)
     assert e['event'] == 'BMS System Information'
     sd = e['structured_data']
-    assert (sd['module_model'], sd['part_number'], sd['firmware_part']) == ('FST Mono', '40-08184-01', '75-08156')
+    assert (sd['module_model'], sd['board_part'], sd['firmware_part']) == ('FST Mono', '40-08184-01', '75-08156')
     assert 'vin' not in sd
 
 

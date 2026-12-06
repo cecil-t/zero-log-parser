@@ -91,10 +91,10 @@ def test_cell_temperatures_at_the_variant_offsets_and_not_on_0x4b():
         struct.pack_into('<I', payload, 0, 123000)
         payload[cold_at], payload[hot_at] = 17, 23
         sd = _decode(message_type, payload)['structured_data']
-        assert sd['cell_temperature_coldest_c'] == 17 and sd['cell_temperature_hottest_c'] == 23
+        assert sd['min_cell_temp_c'] == 17 and sd['max_cell_temp_c'] == 23
     for length in (43, 45):
         sd = _decode(0x4b, _payload(0x4b, length))['structured_data']
-        assert 'cell_temperature_hottest_c' not in sd
+        assert 'max_cell_temp_c' not in sd
 
 
 def test_full_charge_capacity_register_and_twin_on_0x4d():
@@ -123,10 +123,10 @@ def test_charge_current_limit_u16_with_sentinels_as_none():
         payload = bytearray([1]) * length
         struct.pack_into('<I', payload, 0, 123000)
         struct.pack_into('<H', payload, at, 150)
-        assert _decode(message_type, payload)['structured_data']['bms_charge_current_limit_amps'] == 150
+        assert _decode(message_type, payload)['structured_data']['max_chg_amps'] == 150
         struct.pack_into('<H', payload, at, 0xfff0)
-        assert _decode(message_type, payload)['structured_data']['bms_charge_current_limit_amps'] is None
-    assert 'bms_charge_current_limit_amps' not in _decode(0x4b, _payload(0x4b, 45))['structured_data']
+        assert _decode(message_type, payload)['structured_data']['max_chg_amps'] is None
+    assert 'max_chg_amps' not in _decode(0x4b, _payload(0x4b, 45))['structured_data']
 
 
 def test_fault_flag_bytes_on_0x4b_only():

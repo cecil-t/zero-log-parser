@@ -209,12 +209,12 @@ def test_medium_and_large_tiers_decode_temperatures():
         assert (sd['ambient_temperature_c'], sd['motor_temp_c'], sd['inverter_temp_c'],
                 sd['pack_temperature_warmest_c'], sd['pack_temperature_coldest_c']) == (17, 41, 33, 22, 19)
     sd = Gen2.state_snapshot(0x4b, _measured(0x4b))['structured_data']
-    assert 'ambient_temperature_c' not in sd and 'bms_modules_on_can' not in sd
+    assert 'ambient_temperature_c' not in sd and 'num_can_modules' not in sd
 
 
 def test_medium_tier_decodes_the_bms_module_count():
-    assert Gen2.state_snapshot(0x4c, _measured(0x4c))['structured_data']['bms_modules_on_can'] == 2
-    assert 'bms_modules_on_can' not in Gen2.state_snapshot(0x4d, _measured(0x4d))['structured_data']
+    assert Gen2.state_snapshot(0x4c, _measured(0x4c))['structured_data']['num_can_modules'] == 2
+    assert 'num_can_modules' not in Gen2.state_snapshot(0x4d, _measured(0x4d))['structured_data']
 
 
 def test_controller_fields_are_none_when_the_dc_bus_voltage_reads_zero():
@@ -293,6 +293,6 @@ def test_every_tier_keeps_the_error_flag_as_read():
             buf = _measured(message_type)
             buf[6] = value
             sd = Gen2.state_snapshot(message_type, buf)['structured_data']
-            assert sd['snapshot_error_flag'] == value, (message_type, value)
+            assert sd['error_flags'] == value, (message_type, value)
         layout = Gen2.payload_layout(message_type, TIERS[message_type][1])
-        assert (6, 7, 'field', 'snapshot_error_flag') in layout
+        assert (6, 7, 'field', 'error_flags') in layout

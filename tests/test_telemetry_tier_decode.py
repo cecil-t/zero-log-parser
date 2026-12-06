@@ -211,8 +211,8 @@ def test_flag_byte_module_and_contactor_counts_decode_on_every_mapped_length():
     for (message_type, length) in NEW_OFFSETS:
         out = Gen2.vehicle_state_telemetry_tier(message_type, _with_new_fields(message_type, length))
         sd = out['structured_data']
-        assert sd['snapshot_flags'] == 0xa0
-        assert sd['bms_modules_on_can'] == 2 and sd['contactors_closed'] == 1
+        assert sd['freeze_med2_flags'] == 0xa0
+        assert sd['num_can_modules'] == 2 and sd['num_contactors_closed'] == 1
         assert 'BMS modules/contactors:2/1' in out['conditions']
 
 
@@ -230,15 +230,15 @@ def test_error_flag_byte_decodes_on_0x53_at_93_and_95_bytes_only():
     for (message_type, length) in NEW_OFFSETS:
         sd = Gen2.vehicle_state_telemetry_tier(message_type, _with_new_fields(message_type, length))['structured_data']
         if (message_type, length) in ((0x53, 93), (0x53, 95)):
-            assert sd['snapshot_error_flags'] == 0xc0
+            assert sd['freeze_med2_err'] == 0xc0
         else:
-            assert 'snapshot_error_flags' not in sd
+            assert 'freeze_med2_err' not in sd
 
 
 def test_the_93_byte_large_tier_reads_the_new_fields_at_the_95_byte_offsets():
     sd = Gen2.vehicle_state_telemetry_tier(0x53, _with_new_fields(0x53, 93))['structured_data']
-    assert sd['bms_modules_on_can'] == 2 and sd['contactors_closed'] == 1 and sd['controller_fault_code'] == 77
-    assert 'snapshot_flags' in sd and 'snapshot_error_flags' in sd
+    assert sd['num_can_modules'] == 2 and sd['num_contactors_closed'] == 1 and sd['controller_fault_code'] == 77
+    assert 'freeze_med2_flags' in sd and 'freeze_med2_err' in sd
 
 
 def test_new_fields_leave_the_existing_tail_alone():

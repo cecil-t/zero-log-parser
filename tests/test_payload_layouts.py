@@ -94,7 +94,7 @@ def test_temp_flags_and_the_tag_29_flag_byte_are_declared_fields():
             assert kinds[tag - 25][0] == FIELD
             if message_type in (0x52, 0x53):
                 # the datasheet's freeze flags byte (analysis/gen3_mbb_partials.md section 5)
-                assert kinds[tag - 29] == (FIELD, 'snapshot_flags')
+                assert kinds[tag - 29] == (FIELD, 'freeze_med2_flags')
 
 
 # ---- the byte-flip check, over one synthetic valid payload per (type, length) ----
