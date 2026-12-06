@@ -4259,10 +4259,11 @@ class Gen2:
         data = {}
         conditions = []
 
-        # payload 10: sleep indicator. 0x20 sleeping, 0x00 awake; other
+        # payload 10: the datasheet's sensor_read_failures (byte 0 of its
+        # u32). bms_sleeping reads 0x20 as sleeping and 0x00 as awake; other
         # values are combinations (0x40, 0x60, ...) left numeric.
         sleep = byte_at(10 + shift)
-        data['bms_sleep_indicator'] = sleep
+        data['sensor_read_failures'] = sleep
         data['bms_sleeping'] = None if sleep not in (0x00, 0x20) else sleep == 0x20
 
         # payload 38: report mode. 7 is "active": bus engaged, MBB in RUN/CHRG/STOP,
@@ -4323,12 +4324,12 @@ class Gen2:
             if key == (0x4b, 39):
                 # The datasheet's entry_error_flags byte 0, which the 2019-20
                 # SR/F firmware (MY19 BMS 8, 9, 11) sets to 1 in a reduced-
-                # reporting state, with sensor_read_failures (our payload 10,
-                # bms_sleep_indicator) 0x10 and SOC and current 0. Evidence
+                # reporting state, with sensor_read_failures (our payload 10)
+                # 0x10 and SOC and current 0. Evidence
                 # (analysis/gen3_bms_d4.md section 5.6): 1 exactly when payload
                 # 10 is 0x10 in 981 of 981 records, SOC and current 0 in 296 of
                 # the 303 with 1. Kept as read.
-                data['bms_reduced_reporting'] = byte_at(6)
+                data['entry_error_flags'] = byte_at(6)
         elif key in ((0x4d, 69), (0x4d, 71)):
             # The same byte as 0x4B payload 11: the datasheet's
             # sensor_read_failures byte 1, where 4 (bit 10) is "pack voltage
@@ -4542,7 +4543,7 @@ class Gen2:
         if message_type not in cls.BMS_CELL_TELEMETRY_TIERS:
             return
         outputs = ('voltage_unloaded_cell_volts', 'state_of_charge_percent', 'battery_current_amps')
-        if withheld & {'bms_sleeping', 'bms_sleep_indicator'}:
+        if withheld & {'bms_sleeping', 'sensor_read_failures'}:
             # The sleep reading is damaged too, so whether these were taken
             # at all is not known: they are withheld.
             if structured_data.get('voltage_unloaded_cell_volts') is None:
@@ -4838,9 +4839,9 @@ class Gen2:
             (0, 4, 'field', 'subsecond_us'),
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
-            (6, 7, 'field', 'bms_reduced_reporting'),
+            (6, 7, 'field', 'entry_error_flags'),
             (7, 10, 'reserved', 'constant 0x00 in all 981 accepted entries'),
-            (10, 11, 'field', 'bms_sleep_indicator'),
+            (10, 11, 'field', 'sensor_read_failures'),
             (11, 12, 'field', 'pack_fault_flags_a'),
             (12, 14, 'reserved', 'constant 0x00 in all 981 accepted entries'),
             (14, 16, 'field', 'voltage_low_cell_volts'),
@@ -4859,7 +4860,7 @@ class Gen2:
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
             (6, 10, 'reserved', 'constant 0x00 in all 57986 marker-free accepted entries'),
-            (10, 11, 'field', 'bms_sleep_indicator'),
+            (10, 11, 'field', 'sensor_read_failures'),
             (11, 12, 'field', 'pack_fault_flags_a'),
             (12, 14, 'reserved', 'constant 0x00 in all 57986 marker-free accepted entries'),
             (14, 16, 'field', 'voltage_low_cell_volts'),
@@ -4880,7 +4881,7 @@ class Gen2:
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
             (6, 10, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
-            (10, 11, 'field', 'bms_sleep_indicator'),
+            (10, 11, 'field', 'sensor_read_failures'),
             (11, 12, 'field', 'pack_fault_flags_a'),
             (12, 14, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (14, 16, 'field', 'voltage_low_cell_volts'),
@@ -4922,7 +4923,7 @@ class Gen2:
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
             (6, 14, 'unknown', 'not understood yet (only 5 entries seen, too few to call constant)'),
-            (14, 15, 'field', 'bms_sleep_indicator'),
+            (14, 15, 'field', 'sensor_read_failures'),
             (15, 18, 'unknown', 'not understood yet (only 5 entries seen, too few to call constant)'),
             (18, 20, 'field', 'voltage_low_cell_volts'),
             (20, 22, 'field', 'voltage_unloaded_cell_volts'),
@@ -4941,7 +4942,7 @@ class Gen2:
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
             (6, 14, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
-            (14, 15, 'field', 'bms_sleep_indicator'),
+            (14, 15, 'field', 'sensor_read_failures'),
             (15, 18, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (18, 20, 'field', 'voltage_low_cell_volts'),
             (20, 22, 'field', 'voltage_unloaded_cell_volts'),
@@ -4970,7 +4971,7 @@ class Gen2:
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
             (6, 14, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
-            (14, 15, 'field', 'bms_sleep_indicator'),
+            (14, 15, 'field', 'sensor_read_failures'),
             (15, 18, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (18, 20, 'field', 'voltage_low_cell_volts'),
             (20, 22, 'field', 'voltage_unloaded_cell_volts'),
@@ -5031,7 +5032,7 @@ class Gen2:
             (6, 15, 'reserved', 'constant 0x00 in all 286 accepted entries'),
             (15, 16, 'unknown', 'not understood yet'),
             (16, 18, 'reserved', 'constant 0x00 in all 286 accepted entries'),
-            (18, 19, 'field', 'bms_sleep_indicator'),
+            (18, 19, 'field', 'sensor_read_failures'),
             (19, 20, 'unknown', 'not understood yet'),
             (20, 22, 'reserved', 'constant 0x00 in all 286 accepted entries'),
             (22, 24, 'field', 'voltage_low_cell_volts'),
@@ -5053,7 +5054,7 @@ class Gen2:
             (6, 15, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (15, 16, 'unknown', 'not understood yet'),
             (16, 18, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
-            (18, 19, 'field', 'bms_sleep_indicator'),
+            (18, 19, 'field', 'sensor_read_failures'),
             (19, 20, 'field', 'pack_fault_flags_a'),
             (20, 22, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (22, 24, 'field', 'voltage_low_cell_volts'),
@@ -5087,7 +5088,7 @@ class Gen2:
             (6, 15, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (15, 16, 'unknown', 'not understood yet'),
             (16, 18, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
-            (18, 19, 'field', 'bms_sleep_indicator'),
+            (18, 19, 'field', 'sensor_read_failures'),
             (19, 20, 'field', 'pack_fault_flags_a'),
             (20, 22, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (22, 24, 'field', 'voltage_low_cell_volts'),

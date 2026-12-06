@@ -43,10 +43,10 @@ def test_sleep_indicator_and_boolean_on_every_variant():
     for message_type, length in VARIANTS:
         for raw, expected in ((0x00, False), (0x20, True), (0x40, None), (0x60, None)):
             sd = _decode(message_type, _payload(message_type, length, p10=raw))['structured_data']
-            assert sd['bms_sleep_indicator'] == raw
+            assert sd['sensor_read_failures'] == raw
             assert sd['bms_sleeping'] is expected
         sd = _decode(message_type, _payload(message_type, length, p10=0xff))['structured_data']
-        assert sd['bms_sleep_indicator'] is None and sd['bms_sleeping'] is None
+        assert sd['sensor_read_failures'] is None and sd['bms_sleeping'] is None
 
 
 def test_report_mode_labels_only_the_confirmed_value():

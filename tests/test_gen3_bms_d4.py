@@ -204,13 +204,13 @@ def test_reduced_reporting_byte_on_the_39_byte_record_only():
     payload[6], payload[10] = 1, 0x10
     out = _decode(0x4b, payload)
     assert out['event'] == 'BMS Cell Telemetry'
-    assert out['structured_data']['bms_reduced_reporting'] == 1
+    assert out['structured_data']['entry_error_flags'] == 1
     payload[6], payload[10] = 0, 0
-    assert _decode(0x4b, payload)['structured_data']['bms_reduced_reporting'] == 0
+    assert _decode(0x4b, payload)['structured_data']['entry_error_flags'] == 0
     payload[6] = 0xff
-    assert _decode(0x4b, payload)['structured_data']['bms_reduced_reporting'] is None
+    assert _decode(0x4b, payload)['structured_data']['entry_error_flags'] is None
     for length in (43, 45):
-        assert 'bms_reduced_reporting' not in _decode(0x4b, _payload(0x4b, length))['structured_data']
+        assert 'entry_error_flags' not in _decode(0x4b, _payload(0x4b, length))['structured_data']
 
 
 def test_reduced_reporting_byte_under_a_page_marker_is_withheld():
@@ -218,4 +218,4 @@ def test_reduced_reporting_byte_under_a_page_marker_is_withheld():
     payload[6] = 1
     payload[6:10] = MARK
     sd = _decode_paged(0x4b, payload)['structured_data']
-    assert 'bms_reduced_reporting' in sd['corrupted_fields'] and sd['bms_reduced_reporting'] is None
+    assert 'entry_error_flags' in sd['corrupted_fields'] and sd['entry_error_flags'] is None
