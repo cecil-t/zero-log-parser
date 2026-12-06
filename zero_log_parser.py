@@ -3601,6 +3601,41 @@ class Gen2:
             'structured_data': structured_data
         }
 
+    # FST/Gen3 BMS cell voltage fault set entries in their 7-byte form (13
+    # with the 6-byte prefix), the datasheet's layout shared with the clear
+    # entries: trigger cell voltage (s16 mV), trigger cell index (u8, 0-27,
+    # 0xFF unavailable), pack voltage (s32 mV). Seen for 0x57 (cell
+    # overvoltage, set) in MY19 BMS firmware; the datasheet's 63-byte form,
+    # which adds every cell voltage, is not seen in these logs.
+    BMS_CELL_VOLTAGE_FAULT_EVENTS = {0x57: 'BMS Cell Overvoltage Fault Set'}
+
+    @classmethod
+    def bms_cell_voltage_fault(cls, message_type, x):
+        """Gen3 BMS cell voltage fault set entry at 13 bytes (see
+        BMS_CELL_VOLTAGE_FAULT_EVENTS). Any other length, or a sub-second
+        value above FST_SUBSECOND_MAX_US, falls back to the raw-hex report
+        unhandled_entry_format() gives."""
+        if len(x) != 13:
+            return cls.unhandled_entry_format(message_type, x)
+        prefix = cls.fst_entry_prefix(x)
+        if prefix['subsecond_us'] > cls.FST_SUBSECOND_MAX_US:
+            return cls.unhandled_entry_format(message_type, x)
+        cell_mv = BinaryTools.unpack('int16', x, 6)
+        index = BinaryTools.unpack('uint8', x, 8)
+        pack_mv = BinaryTools.unpack('int32', x, 9)
+        structured_data = dict(prefix)
+        structured_data.update({
+            'trigger_cell_mv': cell_mv,
+            'trigger_cell_index': None if index == 0xff else index,
+            'pack_voltage_mv': pack_mv,
+        })
+        cell = 'n/a' if index == 0xff else index
+        return {
+            'event': cls.BMS_CELL_VOLTAGE_FAULT_EVENTS[message_type],
+            'conditions': f"Cell {cell}: {cell_mv} mV, Pack: {pack_mv / 1000.0:.3f} V",
+            'structured_data': structured_data,
+        }
+
     @classmethod
     def queue_full(cls, x):
         """Type 0x4F - FreeRTOS queue-full report (24 bytes): the shared
@@ -6471,6 +6506,11 @@ class Gen2:
         if log_type == LogFile.log_type_mbb:
             parsers[0x10] = cls.mbb_throttle_enable_wire_disable
             parsers[0x11] = cls.mbb_throttle_enable_wire_reenable
+        if gen3_text and log_type == LogFile.log_type_bms:
+            # FST/Gen3 BMS cell voltage fault set entries (BMS only; no other
+            # file type registers these ids)
+            for message_type in cls.BMS_CELL_VOLTAGE_FAULT_EVENTS:
+                parsers[message_type] = lambda m, t=message_type: cls.bms_cell_voltage_fault(t, m)
         if gen3_text and log_type != LogFile.log_type_bms:
             # FST/Gen3 MBB: 0x54 is torque info. Unknown Type is included
             # because some FST/Gen3 MBB headers carry an escape byte before
