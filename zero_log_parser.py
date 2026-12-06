@@ -4650,6 +4650,10 @@ class Gen2:
         (0x51, 68): {'aux': 29},
         (0x52, 81): {'modules': 29, 'contactors': 30, 'counter': 31, 'speed': 35, 'range': 39},
         (0x52, 85): {'aux': 29, 'modules': 33, 'contactors': 34, 'counter': 35, 'speed': 39, 'range': 43},
+        # 93 bytes (MBB firmware rev 13-15): the 95-byte layout without its
+        # last two bytes (the datasheet's bms_avg_dis_allow and
+        # bms_avg_chg_allow), every other field at the same offset
+        (0x53, 93): {'modules': 29, 'contactors': 30, 'counter': 31, 'speed': 35, 'range': 39, 'fault': 42},
         (0x53, 95): {'modules': 29, 'contactors': 30, 'counter': 31, 'speed': 35, 'range': 39, 'fault': 42},
         (0x53, 99): {'aux': 29, 'modules': 33, 'contactors': 34, 'counter': 35, 'speed': 39, 'range': 43,
                      'fault': 46},
@@ -4673,6 +4677,7 @@ class Gen2:
     TELEMETRY_TIER_FLAG_FIELDS = {
         (0x52, 81): {-29: 'snapshot_flags'},
         (0x52, 85): {-29: 'snapshot_flags'},
+        (0x53, 93): {-29: 'snapshot_flags', -33: 'snapshot_error_flags'},
         (0x53, 95): {-29: 'snapshot_flags', -33: 'snapshot_error_flags'},
         (0x53, 99): {-29: 'snapshot_flags'},
     }

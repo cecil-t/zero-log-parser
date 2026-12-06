@@ -135,9 +135,16 @@ def test_variants_without_a_mapped_tail_carry_no_tail_fields():
     sd = _decode(0x51, _payload(0x51, 64))['structured_data']
     for key in ('battery_12v_volts', 'distance_km', 'speed_kmh', 'range_km'):
         assert key not in sd
-    sd = _decode(0x53, _payload(0x53, 93))['structured_data']
-    for key in ('battery_12v_volts', 'distance_km', 'speed_kmh', 'range_km'):
-        assert key not in sd
+
+
+def test_0x53_at_93_bytes_reads_the_95_byte_tail_without_its_last_two_bytes():
+    full = _payload(0x53, 95)
+    sd95 = _decode(0x53, full)['structured_data']
+    sd93 = _decode(0x53, full[:93])['structured_data']
+    assert 'battery_12v_volts' not in sd93
+    for key in ('distance_km', 'speed_kmh', 'range_km', 'bms_modules_on_can', 'contactors_closed',
+                'controller_fault_code', 'snapshot_flags', 'snapshot_error_flags'):
+        assert key in sd93 and sd93[key] == sd95[key], key
 
 
 def test_controller_flag_turns_controller_side_fields_into_none():

@@ -190,6 +190,7 @@ def test_rejected_payloads_still_fall_back_to_raw_hex():
 NEW_OFFSETS = {
     (0x52, 81): (10, None, 68, 69, None),
     (0x52, 85): (10, None, 72, 73, None),
+    (0x53, 93): (14, 10, 72, 73, 85),
     (0x53, 95): (14, 10, 72, 73, 85),
     (0x53, 99): (14, None, 76, 77, 89),
 }
@@ -225,20 +226,19 @@ def test_controller_code_decodes_on_0x53_only():
             assert 'controller_fault_code' not in sd
 
 
-def test_error_flag_byte_decodes_on_0x53_at_95_bytes_only():
+def test_error_flag_byte_decodes_on_0x53_at_93_and_95_bytes_only():
     for (message_type, length) in NEW_OFFSETS:
         sd = Gen2.vehicle_state_telemetry_tier(message_type, _with_new_fields(message_type, length))['structured_data']
-        if (message_type, length) == (0x53, 95):
+        if (message_type, length) in ((0x53, 93), (0x53, 95)):
             assert sd['snapshot_error_flags'] == 0xc0
         else:
             assert 'snapshot_error_flags' not in sd
 
 
-def test_the_rare_93_byte_large_tier_gets_none_of_the_new_fields():
-    sd = Gen2.vehicle_state_telemetry_tier(0x53, _payload(0x53, 93))['structured_data']
-    for name in ('snapshot_flags', 'snapshot_error_flags', 'bms_modules_on_can', 'contactors_closed',
-                 'controller_fault_code'):
-        assert name not in sd
+def test_the_93_byte_large_tier_reads_the_new_fields_at_the_95_byte_offsets():
+    sd = Gen2.vehicle_state_telemetry_tier(0x53, _with_new_fields(0x53, 93))['structured_data']
+    assert sd['bms_modules_on_can'] == 2 and sd['contactors_closed'] == 1 and sd['controller_fault_code'] == 77
+    assert 'snapshot_flags' in sd and 'snapshot_error_flags' in sd
 
 
 def test_new_fields_leave_the_existing_tail_alone():
