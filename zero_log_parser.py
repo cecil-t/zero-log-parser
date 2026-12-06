@@ -4047,6 +4047,50 @@ class Gen2:
     # (48 A below 10%), and at rest it is ten times the charge limit.
     BMS_DISCHARGE_LIMIT_OFFSETS = {(0x4c, 61): 50, (0x4c, 63): 52, (0x4d, 69): 54, (0x4d, 71): 56}
 
+    # bms_faults bits, the datasheet's meanings.
+    BMS_FAULT_BITS = (
+        (0x01, 'Logging'), (0x02, 'Precharge'), (0x04, 'Contactor'), (0x08, 'Charge'),
+        (0x10, 'Discharge'), (0x20, 'Current sensor'), (0x40, 'Temperature sensor'),
+        (0x80, 'Temperature sensor alert'),
+    )
+
+    @classmethod
+    def bms_faults_unwritten(cls, message_type, raw):
+        """True when bytes 1-7 of a 0x4B/0x4C/0x4D record's bms_faults field
+        (payload 31-37 plus the tier shift) hold anything but zeros: the
+        datasheet says they are never written, so the field then holds other
+        bytes (stale text, or another record's bytes after a page break) and
+        its byte 0 is not a fault reading. A page marker written over zero
+        bytes there (its 0xf0 0xff, or part of them) does not count."""
+        at = 31 + cls.BMS_CELL_TELEMETRY_TIERS[message_type][0]
+        high = bytes(raw[at:at + 7])
+        if len(high) < 7:
+            return False
+        run = high.strip(b'\x00')
+        return bool(run) and run not in (b'\xf0', b'\xff', b'\xf0\xff')
+
+    @classmethod
+    def withhold_unwritten_faults(cls, collected):
+        """For each decoded 0x4B/0x4C/0x4D entry in collected (the walk's
+        (sort_timestamp, entry_payload, entry_num) list) that still shows
+        bms_faults and whose bms_faults bytes 1-7 are not zero
+        (bms_faults_unwritten): bms_faults and bms_faults_active are withheld
+        (null, listed in corrupted_fields). Returns the number of entries
+        changed."""
+        changed = 0
+        for _ts, payload, _num in collected:
+            structured_data = payload.get('structured_data')
+            if payload.get('message_type') not in ('0x4B', '0x4C', '0x4D') or not structured_data \
+                    or structured_data.get('bms_faults') is None or not structured_data.get('raw_hex'):
+                continue
+            message_type = int(payload['message_type'], 16)
+            if not cls.bms_faults_unwritten(message_type, bytes.fromhex(structured_data['raw_hex'])):
+                continue
+            names = {'bms_faults', 'bms_faults_active'} | set(structured_data.get('corrupted_fields') or ())
+            cls._withhold_payload_fields(structured_data, names)
+            changed += 1
+        return changed
+
     @classmethod
     def bms_telemetry_status_fields(cls, message_type, x):
         """Status, temperature, capacity, limit and fault-flag fields shared by
@@ -4106,6 +4150,18 @@ class Gen2:
         status_word_bytes = bytes(x[26 + shift:30 + shift])
         data['bms_status_word'] = None if all(b in sentinels for b in status_word_bytes) else \
             BinaryTools.le_fit(x, 26 + shift, 4)
+
+        # payload 30: the datasheet's bms_faults byte 0 (bms_faults is a u64
+        # at payload 30; only bits 0-7 are written). Each set bit is an
+        # active fault, named as the datasheet names it (bms_faults_active:
+        # the names joined by ', ', or 'none'). Evidence: each bit
+        # is set inside the window of its own fault's set and clear entries.
+        # 0xF0 / 0xFF read as no data, as for the other bytes here. Withheld after the walk when bytes 1-7 hold anything
+        # but zeros (withhold_unwritten_faults).
+        faults = byte_at(30 + shift)
+        data['bms_faults'] = faults
+        data['bms_faults_active'] = None if faults is None else \
+            (', '.join(name for bit, name in cls.BMS_FAULT_BITS if faults & bit) or 'none')
 
         if key in cls.BMS_STATUS_LONG_VARIANTS:
             # 0xFF is a real value here (under load), so only 0xF0 reads as no
@@ -4642,7 +4698,7 @@ class Gen2:
             (21, 25, 'field', 'battery_current_amps'),
             (25, 26, 'field', 'bms_temperature_c'),
             (26, 30, 'field', 'bms_status_word'),
-            (30, 31, 'field', 'pack_fault_flags_b'),
+            (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
             (31, 38, 'unknown', 'not understood yet (not constant in this variant)'),
             (38, 39, 'field', 'bms_report_mode'),
         ),
@@ -4661,7 +4717,7 @@ class Gen2:
             (21, 25, 'field', 'battery_current_amps'),
             (25, 26, 'field', 'bms_temperature_c'),
             (26, 30, 'field', 'bms_status_word'),
-            (30, 31, 'field', 'pack_fault_flags_b'),
+            (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 55652 of 79797 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
             (38, 39, 'field', 'bms_report_mode'),
             (39, 42, 'field', 'pack_voltage_volts'),
@@ -4682,7 +4738,7 @@ class Gen2:
             (21, 25, 'field', 'battery_current_amps'),
             (25, 26, 'field', 'bms_temperature_c'),
             (26, 30, 'field', 'bms_status_word (bytes 28 and 29 also bms_load_flag and bms_bus_engaged)'),
-            (30, 31, 'field', 'pack_fault_flags_b'),
+            (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (38, 39, 'field', 'bms_report_mode'),
             (39, 42, 'field', 'pack_voltage_volts'),
@@ -4723,7 +4779,8 @@ class Gen2:
             (25, 29, 'field', 'battery_current_amps'),
             (29, 30, 'field', 'bms_temperature_c'),
             (30, 34, 'field', 'bms_status_word'),
-            (34, 42, 'unknown', 'not understood yet (only 5 entries seen, too few to call constant)'),
+            (34, 35, 'field', 'bms_faults'),
+            (35, 42, 'unknown', 'not understood yet (only 5 entries seen, too few to call constant)'),
             (42, 43, 'field', 'bms_report_mode'),
             (43, 55, 'unknown', 'not understood yet: from here the record does not line up with the full-length record'),
         ),
@@ -4741,7 +4798,7 @@ class Gen2:
             (25, 29, 'field', 'battery_current_amps'),
             (29, 30, 'field', 'bms_temperature_c'),
             (30, 34, 'field', 'bms_status_word'),
-            (34, 35, 'unknown', 'not understood yet'),
+            (34, 35, 'field', 'bms_faults'),
             (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (42, 43, 'field', 'bms_report_mode'),
             (43, 46, 'field', 'pack_voltage_volts'),
@@ -4770,7 +4827,8 @@ class Gen2:
             (25, 29, 'field', 'battery_current_amps'),
             (29, 30, 'field', 'bms_temperature_c'),
             (30, 34, 'field', 'bms_status_word (bytes 32 and 33 also bms_load_flag and bms_bus_engaged)'),
-            (34, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
+            (34, 35, 'field', 'bms_faults'),
+            (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (42, 43, 'field', 'bms_report_mode'),
             (43, 46, 'field', 'pack_voltage_volts'),
             (46, 47, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
@@ -4831,7 +4889,8 @@ class Gen2:
             (29, 33, 'field', 'battery_current_amps'),
             (33, 34, 'field', 'bms_temperature_c'),
             (34, 38, 'field', 'bms_status_word'),
-            (38, 46, 'unknown', 'not understood yet (not constant in this variant)'),
+            (38, 39, 'field', 'bms_faults'),
+            (39, 46, 'unknown', 'not understood yet (not constant in this variant)'),
             (46, 47, 'field', 'bms_report_mode'),
             (47, 63, 'unknown', 'not understood yet: from here the record does not line up with the full-length record'),
         ),
@@ -4852,7 +4911,7 @@ class Gen2:
             (29, 33, 'field', 'battery_current_amps'),
             (33, 34, 'field', 'bms_temperature_c'),
             (34, 38, 'field', 'bms_status_word'),
-            (38, 39, 'unknown', 'not understood yet'),
+            (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (46, 47, 'field', 'bms_report_mode'),
             (47, 50, 'field', 'pack_voltage_volts'),
@@ -4886,7 +4945,7 @@ class Gen2:
             (29, 33, 'field', 'battery_current_amps'),
             (33, 34, 'field', 'bms_temperature_c'),
             (34, 38, 'field', 'bms_status_word (bytes 36 and 37 also bms_load_flag and bms_bus_engaged)'),
-            (38, 39, 'unknown', 'not understood yet'),
+            (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (46, 47, 'field', 'bms_report_mode'),
             (47, 50, 'field', 'pack_voltage_volts'),
@@ -7996,6 +8055,9 @@ class LogData(object):
             # Cell telemetry records that show values no reading can have:
             # every value withheld (Gen2.withhold_damaged_cell_telemetry)
             Gen2.withhold_damaged_cell_telemetry(collected_entries)
+            # bms_faults fields whose unwritten bytes hold other bytes:
+            # withheld (Gen2.withhold_unwritten_faults)
+            Gen2.withhold_unwritten_faults(collected_entries)
 
             # FST/Gen3 MBB telemetry: some fields depend on the firmware
             # revision each entry was written under, which needs the whole
