@@ -4046,6 +4046,15 @@ class Gen2:
     # (MY19 BMS median 1,280 A at 30 C and up, 184 A at -5 C) and low SOC
     # (48 A below 10%), and at rest it is ten times the charge limit.
     BMS_DISCHARGE_LIMIT_OFFSETS = {(0x4c, 61): 50, (0x4c, 63): 52, (0x4d, 69): 54, (0x4d, 71): 56}
+    # (message_type, payload length) -> u8 soc_meas_disch_pct, the datasheet's
+    # SOC from measured discharge against the ideal capacity: 100 minus a
+    # coulomb count over the ideal capacity that counts only at 5 A or more,
+    # is floored at 0, returns to 100 at a full charge and is never pulled
+    # toward the voltage-based SOC. Within a ride it falls point for point
+    # with the SOC on the MY22 BMU (drop ratio median 1.00) and at about 0.8
+    # of the SOC's rate on the MY19 BMS, usually from a higher start; it
+    # reads 100 at a full charge. A value over 100 is not a reading.
+    BMS_SOC_MEAS_DISCH_OFFSETS = {(0x4c, 61): 49, (0x4c, 63): 51, (0x4d, 69): 53, (0x4d, 71): 55}
 
     # bms_faults bits, the datasheet's meanings.
     BMS_FAULT_BITS = (
@@ -4218,6 +4227,10 @@ class Gen2:
         if key in cls.BMS_DISCHARGE_LIMIT_OFFSETS:
             limit = BinaryTools.unpack('uint16', x, cls.BMS_DISCHARGE_LIMIT_OFFSETS[key])
             data['bms_discharge_current_limit_amps'] = None if limit in cls.BMS_U16_SENTINELS else limit
+
+        if key in cls.BMS_SOC_MEAS_DISCH_OFFSETS:
+            value = byte_at(cls.BMS_SOC_MEAS_DISCH_OFFSETS[key])
+            data['soc_meas_disch_pct'] = None if value is None or value > 100 else value
 
         if key in cls.BMS_IMBALANCE_OFFSETS:
             at = cls.BMS_IMBALANCE_OFFSETS[key]
@@ -4805,7 +4818,7 @@ class Gen2:
             (46, 47, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (47, 48, 'field', 'cell_temperature_coldest_c'),
             (48, 49, 'field', 'cell_temperature_hottest_c'),
-            (49, 50, 'unknown', 'not understood yet'),
+            (49, 50, 'field', 'soc_meas_disch_pct'),
             (50, 52, 'field', 'bms_discharge_current_limit_amps'),
             (52, 54, 'field', 'bms_charge_current_limit_amps'),
             (54, 57, 'field', 'full_charge_capacity_ah'),
@@ -4836,7 +4849,7 @@ class Gen2:
             (48, 49, 'field', 'highest_cell_index'),
             (49, 50, 'field', 'cell_temperature_coldest_c'),
             (50, 51, 'field', 'cell_temperature_hottest_c'),
-            (51, 52, 'unknown', 'not understood yet'),
+            (51, 52, 'field', 'soc_meas_disch_pct'),
             (52, 54, 'field', 'bms_discharge_current_limit_amps'),
             (54, 56, 'field', 'bms_charge_current_limit_amps'),
             (56, 59, 'field', 'full_charge_capacity_ah'),
@@ -4918,7 +4931,7 @@ class Gen2:
             (50, 51, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (51, 52, 'field', 'cell_temperature_coldest_c'),
             (52, 53, 'field', 'cell_temperature_hottest_c'),
-            (53, 54, 'unknown', 'not understood yet'),
+            (53, 54, 'field', 'soc_meas_disch_pct'),
             (54, 56, 'field', 'bms_discharge_current_limit_amps'),
             (56, 58, 'field', 'bms_charge_current_limit_amps'),
             (58, 61, 'field', 'full_charge_capacity_ah'),
@@ -4954,7 +4967,7 @@ class Gen2:
             (52, 53, 'field', 'highest_cell_index'),
             (53, 54, 'field', 'cell_temperature_coldest_c'),
             (54, 55, 'field', 'cell_temperature_hottest_c'),
-            (55, 56, 'unknown', 'not understood yet'),
+            (55, 56, 'field', 'soc_meas_disch_pct'),
             (56, 58, 'field', 'bms_discharge_current_limit_amps'),
             (58, 60, 'field', 'bms_charge_current_limit_amps'),
             (60, 63, 'field', 'full_charge_capacity_ah'),
