@@ -7306,6 +7306,26 @@ class Gen2:
         return stats['total_pages'] > 0 and stats['repeated_pages'] > cls.REPEATED_PAGE_SHARE * stats['total_pages']
 
     @classmethod
+    def page_end_splices(cls, buf, spans):
+        """Indices of the spans whose 0xb2 and length byte are the last two
+        bytes of a 128-byte page that the next page repeats byte for byte:
+        the entry's type byte and every byte after it are the copy's, and the
+        entry's own bytes after its length are not in the file. Not an
+        entry."""
+        out = set()
+        size = cls.PAGE_SIZE
+        for i, span in enumerate(spans):
+            if span is None:
+                continue
+            start = span[0]
+            if start % size != size - 2:
+                continue
+            page = start - (size - 2)
+            if page + 2 * size <= len(buf) and buf[page:page + size] == buf[page + size:page + 2 * size]:
+                out.add(i)
+        return out
+
+    @classmethod
     def withhold_spliced_fields(cls, buf, collected, spans, parsers):
         """In a repeated-page layout file: for each decoded 0x4B/0x4C/0x4D
         entry that crosses a 128-byte page boundary where the entry stream
@@ -8313,7 +8333,18 @@ class LogData(object):
             # copies present.
             if self.log_version == REV3 and Gen2.is_fst_platform_file(self.log_file.raw()) \
                     and len(entry_spans) == len(collected_entries):
+                # In a repeated-page layout file, an entry whose 0xb2 and
+                # length byte end a page that the next page repeats is not an
+                # entry (Gen2.page_end_splices): dropped with the copies,
+                # its number left unused so the entries after it keep theirs.
+                splices = set()
+                if dispatch_log_type == LogFile.log_type_bms \
+                        and not Gen2.is_paged_bms_format(self.entries) \
+                        and Gen2.is_repeated_page_layout(self.entries):
+                    splices = {id(collected_entries[i][1]) for i in Gen2.page_end_splices(self.entries, entry_spans)}
                 collected_entries = Gen2.drop_duplicate_entries(self.entries, collected_entries, entry_spans)
+                if splices:
+                    collected_entries = [c for c in collected_entries if id(c[1]) not in splices]
 
             # Apply time filtering if specified
             if start_time or end_time:
