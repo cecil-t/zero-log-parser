@@ -1037,14 +1037,18 @@ class Gen2:
         return '+%d:%02d:%02d' % (seconds // 3600, (seconds % 3600) // 60, seconds % 60)
 
     @classmethod
-    def _place_legacy_times(cls, collected, kind, lo):
+    def _place_legacy_times(cls, collected, kind, lo, raws=None):
         """One pass of assign_legacy_times: power cycles and backfill for the
         current kinds. Entries of kind 'invalid' (and entries with no raw
         timestamp) take no part. Returns (epoch, source, rejected): epoch and
         source per entry, and the uptime entries that could not be placed
-        inside the window."""
+        inside the window. raws: the raw value per entry to place with
+        (default: each payload's original_timestamp)."""
         n = len(collected)
-        raw_of = lambda i: collected[i][1]['original_timestamp']
+        if raws is None:
+            raw_of = lambda i: collected[i][1]['original_timestamp']
+        else:
+            raw_of = lambda i: raws[i]
 
         # Power cycles, in log order
         cycle = [0] * n
@@ -1226,6 +1230,13 @@ class Gen2:
         cycle). A rebuilt entry is "clock" with payload['time_repair'] set to
         "page_marker"; it takes no part in placing other entries. One that
         cannot be rebuilt stays invalid.
+        An entry whose payload holds '_placement_raw' was read again with a
+        time the walk did not read (a legacy BMS text line out of step): the
+        other entries are placed with '_placement_raw' in its place (None:
+        the entry takes no part), exactly as before it was read again, and
+        the entry then shows its own time: clock, uptime without backfill,
+        or invalid. payload['_placement'] keeps (time_source, raw) as placed,
+        for label_time_notes.
         Returns the same shape, with sort_timestamp a true UTC epoch (0 for
         uptime-only and timeless entries), payload['time'] the display string,
         and payload['time_source'/'raw_timestamp'/'uptime_s'/'_order'] set.
@@ -1234,10 +1245,13 @@ class Gen2:
         clock_max = cls.clock_max(now)
         floor = max(cls.CLOCK_MIN, clock_floor or cls.CLOCK_MIN)
         n = len(collected)
-        raw_of = lambda i: collected[i][1]['original_timestamp']
+        own = {i for i, (_, payload, _num) in enumerate(collected) if '_placement_raw' in payload}
+        raws = [payload['_placement_raw'] if i in own else payload.get('original_timestamp')
+                for i, (_, payload, _num) in enumerate(collected)]
+        raw_of = lambda i: raws[i]
         kind = [None] * n          # 'clock', 'uptime', 'invalid' or None (entry has no raw timestamp)
-        for i, (_, payload, _num) in enumerate(collected):
-            raw = payload.get('original_timestamp')
+        for i in range(n):
+            raw = raws[i]
             if raw is None:
                 continue
             if raw < cls.CLOCK_MIN:
@@ -1253,7 +1267,7 @@ class Gen2:
 
         # Entries the placement rejects become invalid; then work it all out again without them
         while True:
-            epoch, source, rejected = cls._place_legacy_times(collected, kind, lo)
+            epoch, source, rejected = cls._place_legacy_times(collected, kind, lo, raws)
             if not rejected:
                 break
             for i in rejected:
@@ -1282,16 +1296,42 @@ class Gen2:
                     source[i] = 'clock'
                     repaired.add(i)
 
+        # Entries read again (_placement_raw): their own time, after the others are placed
+        placed_epoch = list(epoch)
+        for i in sorted(own):
+            payload = collected[i][1]
+            payload['_placement'] = (source[i] if epoch[i] is not None else kind[i], raws[i])
+            raw = payload.get('original_timestamp')
+            if raw is None:
+                k = None
+            elif raw < cls.CLOCK_MIN:
+                k = 'uptime' if raw <= hi - lo else 'invalid'
+            elif floor <= raw <= clock_max:
+                k = 'clock'
+            else:
+                k = 'invalid'
+            kind[i] = k
+            epoch[i] = raw if k == 'clock' else None
+            source[i] = 'clock' if k == 'clock' else None
+
         # Order key: real times by time; others sit just after the nearest earlier dated entry
         out = []
         anchor = float('-inf')
         for i, (_, payload, entry_num) in enumerate(collected):
             raw = payload.get('original_timestamp')
+            if i in own:
+                # its own place; the entries after it keep theirs
+                order_anchor = float(epoch[i]) if epoch[i] is not None else anchor
+                if placed_epoch[i] is not None:
+                    anchor = float(placed_epoch[i])
+            else:
+                if epoch[i] is not None:
+                    anchor = float(epoch[i])
+                order_anchor = anchor
             if epoch[i] is not None:
                 payload['time'] = strftime(ZERO_TIME_FORMAT, gmtime(epoch[i] + offset))
                 payload['time_source'] = source[i]
                 sort_ts = float(epoch[i])
-                anchor = sort_ts
                 dated = True
             elif kind[i] == 'uptime':
                 payload['time'] = cls.format_uptime(raw)
@@ -1313,7 +1353,7 @@ class Gen2:
             payload['uptime_s'] = raw if kind[i] == 'uptime' else None
             if i in repaired:
                 payload['time_repair'] = 'page_marker'
-            payload['_order'] = (anchor, dated, i)
+            payload['_order'] = (order_anchor, dated, i)
             out.append((sort_ts, payload, entry_num))
         return out
 
@@ -1346,20 +1386,25 @@ class Gen2:
 
         def close():
             if len(run) >= cls.WRONG_CLOCK_RUN_MIN:
-                for p in run:
-                    p.setdefault('time_note', 'wrong_clock_run')
+                for p, _raw in run:
+                    if '_placement' not in p:
+                        p.setdefault('time_note', 'wrong_clock_run')
 
         for _ts, payload, _num in collected:
             raw = payload.get('raw_timestamp')
             invalid = payload.get('time_source') == 'invalid' and raw is not None
             if invalid and cls.SEAM_MARKER_BYTES in struct.pack('<I', raw):
                 payload['time_note'] = 'seam'
+            # An entry read again (assign_legacy_times, _placement_raw) counts
+            # in runs as it was placed, and gets no run note itself
+            placed_source, raw = payload.get('_placement', (payload.get('time_source'), raw))
+            invalid = placed_source == 'invalid' and raw is not None
             if invalid and raw > ceiling:
-                if run and 0 <= raw - run[-1]['raw_timestamp'] <= cls.WRONG_CLOCK_RUN_MAX_STEP:
-                    run.append(payload)
+                if run and 0 <= raw - run[-1][1] <= cls.WRONG_CLOCK_RUN_MAX_STEP:
+                    run.append((payload, raw))
                     continue
                 close()
-                run = [payload]
+                run = [(payload, raw)]
             else:
                 close()
                 run = []
@@ -2704,6 +2749,60 @@ class Gen2:
         # Extract the debug message string
         message = BinaryTools.unpack_str(x, 0x0, count=len(x) - 1)
         return cls._debug_text_entry(message, cls._legacy_gen3_structured(x))
+
+    # Legacy BMS text lines written with the time bytes out of step (seen
+    # only in BMS logs that carry no "Rev:NN,Build:" boot line):
+    # - shape A: block byte 4 is 00, byte 5 is the time's top byte and the
+    #   text starts at byte 6 with the level word and a space, no colon;
+    # - shape B: three time bytes, then the whole text from byte 4 ("DEBUG:
+    #   ..."); the length byte counts one byte more than the entry holds, so
+    #   its last counted byte is the next entry's 0xb2.
+    LEGACY_BMS_TEXT_LEVEL_SPACE = re.compile(rb'(DEBUG|INFO|ERROR|WARNING) ')
+    LEGACY_BMS_TEXT_LEVEL_COLON = re.compile(rb'(DEBUG|INFO|ERROR|WARNING): ')
+
+    @classmethod
+    def legacy_bms_text_shape_a(cls, block):
+        """The level word of an unescaped legacy BMS block of shape A (see
+        above), else None."""
+        if len(block) > 7 and block[0] == 0xfd and block[4] == 0:
+            match = cls.LEGACY_BMS_TEXT_LEVEL_SPACE.match(bytes(block[6:]))
+            if match:
+                return match.group(1).decode('ascii')
+        return None
+
+    @classmethod
+    def legacy_bms_text_shape_b(cls, log_data, sync, length):
+        """For the legacy BMS entry at sync whose length byte is length: the
+        length of the next entry when this one is of shape B (see above) and
+        a whole entry starts at its last counted byte (that entry's own
+        length ends on a 0xb2 or at the end of the data), else None."""
+        end = sync + length
+        if length < 8 or end > len(log_data) or log_data[end - 1] != 0xb2 or log_data[end - 2] != 0:
+            return None
+        try:
+            block = BinaryTools.unescape_block(log_data[sync + 2:end - 1])
+        except Exception:
+            return None
+        if block[0] != 0xfd or not cls.LEGACY_BMS_TEXT_LEVEL_COLON.match(bytes(block[4:])):
+            return None
+        next_length = log_data[end] if end < len(log_data) else 0
+        next_end = end - 1 + next_length
+        if next_length < 7 or not (next_end == len(log_data) or (next_end < len(log_data) and log_data[next_end] == 0xb2)):
+            return None
+        return next_length
+
+    @classmethod
+    def legacy_bms_text_one_short(cls, log_data, sync, length):
+        """The entry at sync decoded as shape B: the message from block byte
+        4, and no time (its three time bytes are not a reading)."""
+        block = BinaryTools.unescape_block(log_data[sync + 2:sync + length - 1])
+        entry = cls.debug_message(block[4:])
+        entry['time'] = 'Unknown'
+        entry['original_timestamp'] = None
+        if not entry.get('log_level'):
+            entry['log_level'] = event_log_level(entry.get('event', ''))
+        entry['message_type'] = '0xFD'
+        return entry
 
     @classmethod
     def _legacy_gen3_structured(cls, x):
@@ -7529,13 +7628,26 @@ class Gen2:
 
         unescaped_block = BinaryTools.unescape_block(log_data[address + 0x2:address + length])
 
+        # Legacy BMS text line of shape A (legacy_bms_text_shape_a): the time
+        # is bytes 1-3 and 5, the message starts at byte 6 and its level word
+        # is the entry's log level.
+        level_word = None
+        if not gen3_text and log_type == LogFile.log_type_bms:
+            level_word = cls.legacy_bms_text_shape_a(unescaped_block)
+            if level_word:
+                walk_raw = BinaryTools.unpack('uint32', unescaped_block, 0x01)
+                unescaped_block = unescaped_block[:4] + unescaped_block[5:]
+
         message_type = cls.type_from_block(unescaped_block)
         message = unescaped_block[0x05:]
 
         parsers = cls._entry_parsers(log_type, gen3_text=gen3_text)
         entry_parser = parsers.get(message_type)
         try:
-            if entry_parser:
+            if level_word:
+                entry = cls.debug_message(message[len(level_word) + 1:])
+                entry['log_level'] = level_word
+            elif entry_parser:
                 entry = entry_parser(message)
             else:
                 entry = cls.unhandled_entry_format(message_type, message)
@@ -7547,6 +7659,12 @@ class Gen2:
         entry['time'] = cls.timestamp_from_event(unescaped_block, timezone_offset=timezone_offset)
         # Store original raw timestamp for comparison purposes
         entry['original_timestamp'] = BinaryTools.unpack('uint32', unescaped_block, 0x01)
+        if level_word and walk_raw != entry['original_timestamp']:
+            # Other entries are placed with the value read from bytes 1-4, as
+            # before (Gen2.assign_legacy_times, _placement_raw). When byte 5
+            # is 00 the two readings are the same and the entry is placed as
+            # any other.
+            entry['_placement_raw'] = walk_raw
 
         # Check if Gen2 parser already provided structured data (optimized path)
         has_structured_data = 'structured_data' in entry
@@ -8031,6 +8149,7 @@ class LogData(object):
                     verbosity_level=verbosity_level, log_type=dispatch_log_type,
                     gen3_text=True, entry_spans=entry_spans)
             elif hasattr(self, 'entries_count'):
+                legacy_bms_text = self.log_version != REV3 and dispatch_log_type == LogFile.log_type_bms
                 for entry_num in range(self.entries_count):
                     try:
                         (length, entry_payload, unhandled) = Gen2.parse_entry(self.entries, read_pos,
@@ -8051,6 +8170,35 @@ class LogData(object):
                         entry_spans.append((_sync, length) if _sync >= 0 else None)
                         if _sync < 0:
                             break
+                        # A legacy BMS text line one byte shorter than its
+                        # length byte (Gen2.legacy_bms_text_shape_b): the
+                        # entry ends before its last counted byte, which is
+                        # the 0xb2 of a whole entry the walk would otherwise
+                        # step over. Decode both. The walk resumes where it
+                        # would have, and the entry it recovers takes a number
+                        # after the walk's last (numbered after the loop), so
+                        # every other entry keeps its number.
+                        if legacy_bms_text and length > 0:
+                            next_length = Gen2.legacy_bms_text_shape_b(self.entries, _sync, length)
+                            recovered = None
+                            if next_length is not None:
+                                try:
+                                    short = Gen2.legacy_bms_text_one_short(self.entries, _sync, length)
+                                    (_, recovered, _) = Gen2.parse_entry(
+                                        self.entries, _sync + length - 1, 0, timezone_offset=self.timezone_offset,
+                                        logger=logger, verbosity_level=verbosity_level, log_type=dispatch_log_type)
+                                except Exception:
+                                    recovered = None
+                            if recovered is not None:
+                                # Other entries are placed as before: the short
+                                # entry with the value the walk read, the
+                                # recovered one not at all (_placement_raw)
+                                short['_placement_raw'] = entry_payload.get('_placement_raw', entry_payload.get('original_timestamp'))
+                                recovered['_placement_raw'] = None
+                                collected_entries[-1] = (sort_timestamp, short, entry_num)
+                                entry_spans[-1] = (_sync, length - 1)
+                                collected_entries.append((0, recovered, None))
+                                entry_spans.append((_sync + length - 1, next_length))
                         if length > 0:
                             read_pos = _sync + length
                         else:
@@ -8084,6 +8232,15 @@ class LogData(object):
                     except Exception as e:
                         logger.warning(f'Error parsing entry {entry_num}: {e}')
                         break
+
+            # Entries recovered from a legacy BMS text line one byte short
+            # take the numbers after the walk's last entry, in log order.
+            if any(num is None for _, _, num in collected_entries):
+                next_num = 1 + max((num for _, _, num in collected_entries if num is not None), default=-1)
+                for k, (ts, payload, num) in enumerate(collected_entries):
+                    if num is None:
+                        collected_entries[k] = (ts, payload, next_num)
+                        next_num += 1
 
             # A walked "entry" whose bytes after the 0xb2 and its length byte
             # (type, time and payload) are all 0xff is erased flash, not an entry: drop it
