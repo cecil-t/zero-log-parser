@@ -174,14 +174,14 @@ def test_0x4d_byte_19_is_the_0x4b_byte_11_flag():
     for length in (69, 71):
         payload = _payload(0x4d, length)
         payload[19] = 4
-        assert _decode(0x4d, payload)['structured_data']['pack_fault_flags_a'] == 4
+        assert _decode(0x4d, payload)['structured_data']['pack_voltage_unreadable'] is True
         payload[19] = 0
-        assert _decode(0x4d, payload)['structured_data']['pack_fault_flags_a'] == 0
+        assert _decode(0x4d, payload)['structured_data']['pack_voltage_unreadable'] is False
         payload[19] = 0xf0
-        assert _decode(0x4d, payload)['structured_data']['pack_fault_flags_a'] is None
+        assert _decode(0x4d, payload)['structured_data']['pack_voltage_unreadable'] is None
     payload = _payload(0x4b, 43)
     payload[11] = 4
-    assert _decode(0x4b, payload)['structured_data']['pack_fault_flags_a'] == 4
+    assert _decode(0x4b, payload)['structured_data']['pack_voltage_unreadable'] is True
 
 
 def test_0x4d_byte_19_under_a_page_marker_is_withheld():
@@ -189,7 +189,7 @@ def test_0x4d_byte_19_under_a_page_marker_is_withheld():
     payload[19] = 4
     payload[16:20] = MARK
     sd = _decode_paged(0x4d, payload)['structured_data']
-    assert 'pack_fault_flags_a' in sd['corrupted_fields'] and sd['pack_fault_flags_a'] is None
+    assert 'pack_voltage_unreadable' in sd['corrupted_fields'] and sd['pack_voltage_unreadable'] is None
 
 
 # --- reduced-reporting flag in 0x4B/39 ---------------------------------------------------------

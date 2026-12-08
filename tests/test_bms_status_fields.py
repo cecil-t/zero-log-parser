@@ -68,19 +68,34 @@ def test_bms_temperature_byte_at_payload_25():
         assert sd['temp_fuse_c'] is None
 
 
-def test_load_and_bus_flags_only_on_the_newer_layout():
+def test_no_separate_load_and_bus_keys():
+    # bytes 28 and 29 are part of pack_io_control_flags, named by bit after the walk
     for message_type, length in VARIANTS:
         sd = _decode(message_type, _payload(message_type, length, p28=0xff, p29=1))['structured_data']
-        if (message_type, length) in LONG:
-            assert sd['bms_load_flag'] == 0xff and sd['bms_bus_engaged'] is True
-            sd = _decode(message_type, _payload(message_type, length, p28=0x78, p29=0))['structured_data']
-            assert sd['bms_load_flag'] == 0x78 and sd['bms_bus_engaged'] is False
-            sd = _decode(message_type, _payload(message_type, length, p29=2))['structured_data']
-            assert sd['bms_bus_engaged'] is None
-            sd = _decode(message_type, _payload(message_type, length, p28=0xf0, p29=0xf0))['structured_data']
-            assert sd['bms_load_flag'] is None and sd['bms_bus_engaged'] is None
-        else:
-            assert 'bms_load_flag' not in sd and 'bms_bus_engaged' not in sd
+        assert 'bms_load_flag' not in sd and 'bms_bus_engaged' not in sd
+        assert sd['pack_io_control_flags'] == 0x01ff0101
+
+
+def test_pack_io_control_flags_named_by_the_header_firmware():
+    def run(value, part, rev):
+        collected = [(0, {'message_type': '0x4B', 'structured_data': {'pack_io_control_flags': value}}, 1)]
+        Gen2.decode_pack_io_control_flags(collected, part, rev)
+        return collected[0][1]['structured_data']['pack_io_control_flags_active']
+    bike_on = run(0x01ff0033, '75-08274', 17)
+    assert bike_on.startswith('Cell measurements requested, Cell measurements applied, Pack ADC')
+    assert bike_on.endswith('LPBP output on, LPBP output applied')
+    assert run(0x00780033, '75-08384', 4).endswith('9 V / 5 V supply on, 9 V / 5 V supply applied, '
+                                                     'Low-power B+ (LPBP) on, LPBP applied')
+    assert run(0x0e0403d8, '75-08156', 16) == ('Measurement supply on, Measurement supply settled, '
+                                                'Second measurement stage on, Second stage settled, '
+                                                'Fuse-voltage sense on, Fuse-voltage sense settled, '
+                                                'Pack manager running, Second stage settled >= 2 s, '
+                                                'Current sensors zero-offset calibrated, Cell monitor configured')
+    assert run(0, '75-08274', 10) == 'none'
+    assert run(0x80000000, '75-08274', 10) == 'bit 31'
+    for part, rev in (('75-08156', 15), ('75-08156', 28), (None, None), ('75-08156', 'Unknown')):
+        assert run(0x0e0403d8, part, rev) is None
+    assert run(None, '75-08274', 10) is None
 
 
 def test_cell_temperatures_at_the_variant_offsets_and_not_on_0x4b():
@@ -129,16 +144,14 @@ def test_charge_current_limit_u16_with_sentinels_as_none():
     assert 'max_chg_amps' not in _decode(0x4b, _payload(0x4b, 45))['structured_data']
 
 
-def test_fault_flag_bytes_on_0x4b_only():
-    sd = _decode(0x4b, _payload(0x4b, 43, p11=4, p30=0x60))['structured_data']
-    assert sd['pack_fault_flags_a'] == 4 and sd['pack_fault_flags_b'] == 0x60
-    sd = _decode(0x4b, _payload(0x4b, 43, p11=0xf0, p30=0xff))['structured_data']
-    assert sd['pack_fault_flags_a'] is None and sd['pack_fault_flags_b'] is None
+def test_pack_voltage_unreadable_on_0x4b_and_long_0x4d_only():
+    for raw, expected in ((4, True), (0, False), (0xf0, None), (0x44, None)):
+        sd = _decode(0x4b, _payload(0x4b, 43, p11=raw))['structured_data']
+        assert sd['pack_voltage_unreadable'] is expected
+    sd = _decode(0x4b, _payload(0x4b, 43, p30=0x60))['structured_data']
+    assert sd['bms_faults'] == 0x60 and 'pack_fault_flags_b' not in sd and 'pack_fault_flags_a' not in sd
     for message_type, length in ((0x4c, 61), (0x4c, 63)):
-        sd = _decode(message_type, _payload(message_type, length))['structured_data']
-        assert 'pack_fault_flags_a' not in sd
-    for message_type, length in ((0x4d, 69), (0x4d, 71)):  # flags_a only (tests/test_gen3_bms_d4.py)
-        assert 'pack_fault_flags_b' not in _decode(message_type, _payload(message_type, length))['structured_data']
+        assert 'pack_voltage_unreadable' not in _decode(message_type, _payload(message_type, length))['structured_data']
 
 
 def test_conditions_gain_a_status_fragment_and_cell_voltage_fields_are_unchanged():

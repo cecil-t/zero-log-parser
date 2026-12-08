@@ -4133,8 +4133,6 @@ class Gen2:
     # as "no data" (None); those two values mark placeholder records, and the
     # BMS temperature byte is only ever seen in the 0-80 range otherwise.
     BMS_SENTINEL_BYTES = (0xf0, 0xff)
-    # Variants that carry the newer status layout (payload 28/29 meaning).
-    BMS_STATUS_LONG_VARIANTS = frozenset([(0x4b, 45), (0x4c, 63), (0x4d, 71)])
     # (message_type, payload length) -> (coldest cell C, hottest cell C), absolute offsets.
     # Confirmed against the paired MBB pack_temperature_coldest/warmest (within
     # 1 C in 83-87% / 86-87% of joined entries; hottest >= coldest in 99%).
@@ -4196,6 +4194,73 @@ class Gen2:
         (0x10, 'Discharge'), (0x20, 'Current sensor'), (0x40, 'Temperature sensor'),
         (0x80, 'Temperature sensor alert'),
     )
+
+    @staticmethod
+    def _pack_voltage_unreadable(value):
+        """Byte 1 of sensor_read_failures (0x4B payload 11, 0x4D payload 19):
+        bit 10 of the word, 4 in this byte, is the datasheet's
+        "pack_voltage_mv unreadable". Clean records hold only 0 or 4 here (4
+        with the pack voltage 0); any other value is not a reading of it."""
+        return {0: False, 4: True}.get(value)
+
+    # The datasheet's pack_io_control_flags bit names, per firmware: the BMU
+    # (fw_part 75-08274 and 75-08384, every revision) and the MY19 BMS
+    # (75-08156, revisions 16 to 26). Other firmware is not mapped.
+    PACK_IO_CONTROL_BITS_BMU = (
+        'Cell measurements requested', 'Cell measurements applied', 'Read UV/OV thresholds (one-shot)',
+        'Threshold read sent', 'Pack ADC measurements requested', 'Pack ADC measurements applied',
+        'Write OV threshold (one-shot)', 'OV threshold written', 'Write UV threshold (one-shot)',
+        'UV threshold written', 'Balancing requested', 'Balancing applied', 'Precharge enable requested',
+        'Precharge enable applied', 'Precharge on requested', 'Precharge on applied', 'Contactor close requested',
+        'Contactor close applied', 'Contactor close latched', '9 V / 5 V supply on', '9 V / 5 V supply applied',
+        'Low-power B+ (LPBP) on', 'LPBP applied', 'LPBP output on', 'LPBP output applied',
+    )
+    PACK_IO_CONTROL_BITS_MY19 = (
+        'Measurement requested', 'Measurement cancelled', 'Measurement active', 'Measurement supply on',
+        'Measurement supply settled', 'Supplies held on', 'Second measurement stage on', 'Second stage settled',
+        'Fuse-voltage sense on', 'Fuse-voltage sense settled', 'Precharge requested', 'Precharge output on',
+        'Bus voltage >= 90% of pack voltage', 'Bus voltage >= 85% of pack voltage', 'Contactor close requested',
+        'Contactor closed (driven)', 'Contactor closed on previous pass', 'Contactor feedback closed',
+        'Pack manager running', 'Balancing on', 'Balancing stop pending', 'Read thresholds (one-shot)',
+        'Write threshold A (one-shot)', 'Write threshold B (one-shot)', 'Write balance mask (one-shot)',
+        'Second stage settled >= 2 s', 'Current sensors zero-offset calibrated', 'Cell monitor configured',
+    )
+    PACK_IO_CONTROL_BMU_PARTS = ('75-08274', '75-08384')
+    PACK_IO_CONTROL_MY19_PART = '75-08156'
+    PACK_IO_CONTROL_MY19_REVS = (16, 26)
+
+    @classmethod
+    def pack_io_control_bit_names(cls, firmware_part, firmware_rev):
+        """The datasheet's bit names for pack_io_control_flags under this BMS
+        firmware (the log header's part and revision), or None when the
+        datasheet does not map it."""
+        part = (firmware_part or '').strip()
+        if part in cls.PACK_IO_CONTROL_BMU_PARTS:
+            return cls.PACK_IO_CONTROL_BITS_BMU
+        lo, hi = cls.PACK_IO_CONTROL_MY19_REVS
+        if part == cls.PACK_IO_CONTROL_MY19_PART and isinstance(firmware_rev, int) and lo <= firmware_rev <= hi:
+            return cls.PACK_IO_CONTROL_BITS_MY19
+        return None
+
+    @classmethod
+    def decode_pack_io_control_flags(cls, collected, firmware_part, firmware_rev):
+        """After the walk, for every 0x4B/0x4C/0x4D record holding
+        pack_io_control_flags: pack_io_control_flags_active, the names of its
+        set bits (joined by ', ', or 'none'), by the map for the log header's
+        firmware; None when the value is withheld or the firmware is not
+        mapped. A set bit the map does not name shows as 'bit N'."""
+        names = cls.pack_io_control_bit_names(firmware_part, firmware_rev)
+        for _ts, payload, _num in collected:
+            structured_data = payload.get('structured_data')
+            if payload.get('message_type') not in ('0x4B', '0x4C', '0x4D') or not structured_data \
+                    or 'pack_io_control_flags' not in structured_data:
+                continue
+            value = structured_data['pack_io_control_flags']
+            if value is None or names is None:
+                structured_data['pack_io_control_flags_active'] = None
+                continue
+            active = [names[bit] if bit < len(names) else 'bit %d' % bit for bit in range(32) if value >> bit & 1]
+            structured_data['pack_io_control_flags_active'] = ', '.join(active) or 'none'
 
     @classmethod
     def bms_faults_unwritten(cls, message_type, raw):
@@ -4278,21 +4343,9 @@ class Gen2:
 
         # payload 26-29: the datasheet's pack_io_control_flags, a four-byte
         # word, little endian, exposed raw.
-        # Not a temperature, count, cell index or limit (every byte takes a
-        # handful of bitmask-like values, e.g. 0xd8/0xdc, 0xf3/0xc3/0x03,
-        # 0x07/0x04, 0x0e/0x08, none monotonic or smooth in time). It tracks
-        # the BMS state: against the report mode (payload 38) the four bytes
-        # together carry 1.1 to 1.3 bits of its 2.0 to 2.2 bits of entropy,
-        # against the paired MBB state 0.4 to 0.7 bits per byte, and the
-        # bits move in pairs (bits 7:6 and 5:4 of the second byte and bits
-        # 1:0 of the third are 00 or 11 together, high in RUN and low in WAIT
-        # and PWSU). Two firmware families write it, stable per file (no file
-        # has both): one writes 0xd8/0xdc, ... (a rich bit pattern); the
-        # other writes the constant 0x33 and then the load and bus flags
-        # decoded below (the long variants and about a fifth of the short
-        # ones). The meaning of individual bits is not resolved, so no label
-        # is attached. All bytes 0xF0/0xFF is a placeholder record: None.
-        # Evidence: analysis/coverage_rebaseline_damaged.md, Part 2C.
+        # Its bits are named after the walk, by the datasheet's map for the
+        # header's BMS firmware (decode_pack_io_control_flags). All bytes
+        # 0xF0/0xFF is a placeholder record: None.
         status_word_bytes = bytes(x[26 + shift:30 + shift])
         data['pack_io_control_flags'] = None if all(b in sentinels for b in status_word_bytes) else \
             BinaryTools.le_fit(x, 26 + shift, 4)
@@ -4309,20 +4362,8 @@ class Gen2:
         data['bms_faults_active'] = None if faults is None else \
             (', '.join(name for bit, name in cls.BMS_FAULT_BITS if faults & bit) or 'none')
 
-        if key in cls.BMS_STATUS_LONG_VARIANTS:
-            # 0xFF is a real value here (under load), so only 0xF0 reads as no
-            # data; a 0xFF from a placeholder record cannot be told apart, but
-            # the bus flag next to it is None in those records.
-            data['bms_load_flag'] = byte_at(28 + shift, (0xf0,))   # 0xFF / 0x78: tracks the bus flag in 98%
-            bus = byte_at(29 + shift)
-            data['bms_bus_engaged'] = None if bus not in (0, 1) else bool(bus)
-
         if message_type == 0x4b:
-            # Near-constant bytes whose rare non-zero values line up with
-            # "Fault set/cleared" text (value 4 at payload 11 with a cleared
-            # INVALID/NO PACK TYPE, 0x60 at payload 30 with a set SELF TEST).
-            data['pack_fault_flags_a'] = byte_at(11)
-            data['pack_fault_flags_b'] = byte_at(30)
+            data['pack_voltage_unreadable'] = cls._pack_voltage_unreadable(byte_at(11))
             if key == (0x4b, 39):
                 # The datasheet's entry_error_flags byte 0, which the 2019-20
                 # SR/F firmware (MY19 BMS 8, 9, 11) sets to 1 in a reduced-
@@ -4333,12 +4374,7 @@ class Gen2:
                 # the 303 with 1. Kept as read.
                 data['entry_error_flags'] = byte_at(6)
         elif key in ((0x4d, 69), (0x4d, 71)):
-            # The same byte as 0x4B payload 11: the datasheet's
-            # sensor_read_failures byte 1, where 4 (bit 10) is "pack voltage
-            # unreadable". Evidence (analysis/gen3_bms_d4.md section 5.5):
-            # across 0x4B and 0x4D, value 4 in 238 clean records, all with the
-            # pack voltage 0; clear in 123,836, of which 15 read 0.
-            data['pack_fault_flags_a'] = byte_at(19)
+            data['pack_voltage_unreadable'] = cls._pack_voltage_unreadable(byte_at(19))
 
         if key in cls.BMS_CELL_INDEX_OFFSETS:
             at = cls.BMS_CELL_INDEX_OFFSETS[key]
@@ -4847,7 +4883,7 @@ class Gen2:
             (6, 7, 'field', 'entry_error_flags'),
             (7, 10, 'reserved', 'constant 0x00 in all 981 accepted entries'),
             (10, 11, 'field', 'sensor_read_failures'),
-            (11, 12, 'field', 'pack_fault_flags_a'),
+            (11, 12, 'field', 'pack_voltage_unreadable'),
             (12, 14, 'reserved', 'constant 0x00 in all 981 accepted entries'),
             (14, 16, 'field', 'voltage_low_cell_volts'),
             (16, 18, 'field', 'voltage_unloaded_cell_volts'),
@@ -4856,7 +4892,7 @@ class Gen2:
             (21, 25, 'field', 'battery_current_amps'),
             (25, 26, 'field', 'temp_fuse_c'),
             (26, 30, 'field', 'pack_io_control_flags'),
-            (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
+            (30, 31, 'field', 'bms_faults'),
             (31, 38, 'unknown', 'not understood yet (not constant in this variant)'),
             (38, 39, 'field', 'bms_report_mode'),
         ),
@@ -4866,7 +4902,7 @@ class Gen2:
             (5, 6, 'field', 'marker'),
             (6, 10, 'reserved', 'constant 0x00 in all 57986 marker-free accepted entries'),
             (10, 11, 'field', 'sensor_read_failures'),
-            (11, 12, 'field', 'pack_fault_flags_a'),
+            (11, 12, 'field', 'pack_voltage_unreadable'),
             (12, 14, 'reserved', 'constant 0x00 in all 57986 marker-free accepted entries'),
             (14, 16, 'field', 'voltage_low_cell_volts'),
             (16, 18, 'field', 'voltage_unloaded_cell_volts'),
@@ -4875,7 +4911,7 @@ class Gen2:
             (21, 25, 'field', 'battery_current_amps'),
             (25, 26, 'field', 'temp_fuse_c'),
             (26, 30, 'field', 'pack_io_control_flags'),
-            (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
+            (30, 31, 'field', 'bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 55652 of 79797 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
             (38, 39, 'field', 'bms_report_mode'),
             (39, 42, 'field', 'pack_voltage_volts'),
@@ -4887,7 +4923,7 @@ class Gen2:
             (5, 6, 'field', 'marker'),
             (6, 10, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (10, 11, 'field', 'sensor_read_failures'),
-            (11, 12, 'field', 'pack_fault_flags_a'),
+            (11, 12, 'field', 'pack_voltage_unreadable'),
             (12, 14, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (14, 16, 'field', 'voltage_low_cell_volts'),
             (16, 18, 'field', 'voltage_unloaded_cell_volts'),
@@ -4895,8 +4931,8 @@ class Gen2:
             (20, 21, 'field', 'state_of_charge_percent'),
             (21, 25, 'field', 'battery_current_amps'),
             (25, 26, 'field', 'temp_fuse_c'),
-            (26, 30, 'field', 'pack_io_control_flags (bytes 28 and 29 also bms_load_flag and bms_bus_engaged)'),
-            (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
+            (26, 30, 'field', 'pack_io_control_flags'),
+            (30, 31, 'field', 'bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (38, 39, 'field', 'bms_report_mode'),
             (39, 42, 'field', 'pack_voltage_volts'),
@@ -4984,7 +5020,7 @@ class Gen2:
             (24, 25, 'field', 'state_of_charge_percent'),
             (25, 29, 'field', 'battery_current_amps'),
             (29, 30, 'field', 'temp_fuse_c'),
-            (30, 34, 'field', 'pack_io_control_flags (bytes 32 and 33 also bms_load_flag and bms_bus_engaged)'),
+            (30, 34, 'field', 'pack_io_control_flags'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (42, 43, 'field', 'bms_report_mode'),
@@ -5060,7 +5096,7 @@ class Gen2:
             (15, 16, 'unknown', 'not understood yet'),
             (16, 18, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (18, 19, 'field', 'sensor_read_failures'),
-            (19, 20, 'field', 'pack_fault_flags_a'),
+            (19, 20, 'field', 'pack_voltage_unreadable'),
             (20, 22, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (22, 24, 'field', 'voltage_low_cell_volts'),
             (24, 26, 'field', 'voltage_unloaded_cell_volts'),
@@ -5094,7 +5130,7 @@ class Gen2:
             (15, 16, 'unknown', 'not understood yet'),
             (16, 18, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (18, 19, 'field', 'sensor_read_failures'),
-            (19, 20, 'field', 'pack_fault_flags_a'),
+            (19, 20, 'field', 'pack_voltage_unreadable'),
             (20, 22, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (22, 24, 'field', 'voltage_low_cell_volts'),
             (24, 26, 'field', 'voltage_unloaded_cell_volts'),
@@ -5102,7 +5138,7 @@ class Gen2:
             (28, 29, 'field', 'state_of_charge_percent'),
             (29, 33, 'field', 'battery_current_amps'),
             (33, 34, 'field', 'temp_fuse_c'),
-            (34, 38, 'field', 'pack_io_control_flags (bytes 36 and 37 also bms_load_flag and bms_bus_engaged)'),
+            (34, 38, 'field', 'pack_io_control_flags'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (46, 47, 'field', 'bms_report_mode'),
@@ -8299,6 +8335,11 @@ class LogData(object):
             # bms_faults fields whose unwritten bytes hold other bytes:
             # withheld (Gen2.withhold_unwritten_faults)
             Gen2.withhold_unwritten_faults(collected_entries)
+            # pack_io_control_flags bits by the datasheet's names for the
+            # header's BMS firmware (Gen2.decode_pack_io_control_flags); on
+            # every log that holds such records, whatever its detected type
+            Gen2.decode_pack_io_control_flags(collected_entries, self.header_info.get('Firmware part'),
+                                              self.header_info.get('Firmware rev.'))
 
             # FST/Gen3 MBB telemetry: some fields depend on the firmware
             # revision each entry was written under, which needs the whole
