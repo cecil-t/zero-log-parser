@@ -63,9 +63,9 @@ def test_report_mode_labels_only_the_confirmed_value():
 def test_bms_temperature_byte_at_payload_25():
     for message_type, length in VARIANTS:
         sd = _decode(message_type, _payload(message_type, length, p25=21))['structured_data']
-        assert sd['bms_temperature_c'] == 21
+        assert sd['temp_fuse_c'] == 21
         sd = _decode(message_type, _payload(message_type, length, p25=0xff))['structured_data']
-        assert sd['bms_temperature_c'] is None
+        assert sd['temp_fuse_c'] is None
 
 
 def test_load_and_bus_flags_only_on_the_newer_layout():
@@ -151,14 +151,14 @@ def test_conditions_gain_a_status_fragment_and_cell_voltage_fields_are_unchanged
 def test_status_word_is_the_four_bytes_at_payload_26_on_every_variant_and_placeholders_are_none():
     for message_type, length in VARIANTS:
         sd = _decode(message_type, _payload(message_type, length, p26=0xd8, p27=0xf3, p28=0x07, p29=0x0e))['structured_data']
-        assert sd['bms_status_word'] == 0x0e07f3d8
+        assert sd['pack_io_control_flags'] == 0x0e07f3d8
         sd = _decode(message_type, _payload(message_type, length, p26=0x33, p27=0x00, p28=0xff, p29=0x01))['structured_data']
-        assert sd['bms_status_word'] == 0x01ff0033
+        assert sd['pack_io_control_flags'] == 0x01ff0033
         sd = _decode(message_type, _payload(message_type, length, p26=0xf0, p27=0xf0, p28=0xff, p29=0xf0))['structured_data']
-        assert sd['bms_status_word'] is None
+        assert sd['pack_io_control_flags'] is None
         # 0xf0 alone is a real value of the second byte (report mode 5), not a placeholder
         sd = _decode(message_type, _payload(message_type, length, p26=0x33, p27=0xf0, p28=0x78, p29=0x00))['structured_data']
-        assert sd['bms_status_word'] == 0x0078f033
+        assert sd['pack_io_control_flags'] == 0x0078f033
 
 
 def test_0x4b_at_43_bytes_has_no_unknown_byte_left():

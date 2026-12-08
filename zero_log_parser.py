@@ -3666,7 +3666,7 @@ class Gen2:
                 'id': BinaryTools.unpack('uint8', record, 31),
                 'version': BinaryTools.unpack('uint16', record, 32),
                 'serial_number': BinaryTools.unpack('uint32', record, 34),
-                'charger_type_code': BinaryTools.unpack('uint16', record, 38),
+                'status_code': BinaryTools.unpack('uint16', record, 38),
                 'setpoint_voltage_volts': BinaryTools.unpack('uint32', record, 40) / 1000.0,
                 'setpt_current_a': cls.charger_current(record, 44, rev),
                 'setpt_ac_input_a': BinaryTools.unpack('uint16', record, 46),
@@ -4272,10 +4272,11 @@ class Gen2:
         data['bms_report_mode'] = mode
         data['bms_report_mode_label'] = 'active' if mode == 7 else None
 
-        # payload 25: a temperature (0.87 correlation with the MBB pack temperatures).
-        data['bms_temperature_c'] = temperature_at(25 + shift)
+        # payload 25: the datasheet's temp_fuse_c, the fuse temperature (s8 C).
+        data['temp_fuse_c'] = temperature_at(25 + shift)
 
-        # payload 26-29: a four-byte status word, little endian, exposed raw.
+        # payload 26-29: the datasheet's pack_io_control_flags, a four-byte
+        # word, little endian, exposed raw.
         # Not a temperature, count, cell index or limit (every byte takes a
         # handful of bitmask-like values, e.g. 0xd8/0xdc, 0xf3/0xc3/0x03,
         # 0x07/0x04, 0x0e/0x08, none monotonic or smooth in time). It tracks
@@ -4292,7 +4293,7 @@ class Gen2:
         # is attached. All bytes 0xF0/0xFF is a placeholder record: None.
         # Evidence: analysis/coverage_rebaseline_damaged.md, Part 2C.
         status_word_bytes = bytes(x[26 + shift:30 + shift])
-        data['bms_status_word'] = None if all(b in sentinels for b in status_word_bytes) else \
+        data['pack_io_control_flags'] = None if all(b in sentinels for b in status_word_bytes) else \
             BinaryTools.le_fit(x, 26 + shift, 4)
 
         # payload 30: the datasheet's bms_faults byte 0 (bms_faults is a u64
@@ -4372,7 +4373,7 @@ class Gen2:
             data['cell_imbalance_mv'] = None if BinaryTools.unpack('uint16', x, at) in cls.BMS_U16_SENTINELS \
                 else BinaryTools.unpack('int16', x, at)
 
-        for name, text in (('bms_temperature_c', 'Tbms'), ('max_cell_temp_c', 'Tcellmax'),
+        for name, text in (('temp_fuse_c', 'Tbms'), ('max_cell_temp_c', 'Tcellmax'),
                            ('min_cell_temp_c', 'Tcellmin')):
             if name in data:
                 conditions.append(f"{text}:{'n/a' if data[name] is None else data[name]}C")
@@ -4849,8 +4850,8 @@ class Gen2:
             (18, 20, 'field', 'voltage_high_cell_volts'),
             (20, 21, 'field', 'state_of_charge_percent'),
             (21, 25, 'field', 'battery_current_amps'),
-            (25, 26, 'field', 'bms_temperature_c'),
-            (26, 30, 'field', 'bms_status_word'),
+            (25, 26, 'field', 'temp_fuse_c'),
+            (26, 30, 'field', 'pack_io_control_flags'),
             (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
             (31, 38, 'unknown', 'not understood yet (not constant in this variant)'),
             (38, 39, 'field', 'bms_report_mode'),
@@ -4868,8 +4869,8 @@ class Gen2:
             (18, 20, 'field', 'voltage_high_cell_volts'),
             (20, 21, 'field', 'state_of_charge_percent'),
             (21, 25, 'field', 'battery_current_amps'),
-            (25, 26, 'field', 'bms_temperature_c'),
-            (26, 30, 'field', 'bms_status_word'),
+            (25, 26, 'field', 'temp_fuse_c'),
+            (26, 30, 'field', 'pack_io_control_flags'),
             (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 55652 of 79797 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
             (38, 39, 'field', 'bms_report_mode'),
@@ -4889,8 +4890,8 @@ class Gen2:
             (18, 20, 'field', 'voltage_high_cell_volts'),
             (20, 21, 'field', 'state_of_charge_percent'),
             (21, 25, 'field', 'battery_current_amps'),
-            (25, 26, 'field', 'bms_temperature_c'),
-            (26, 30, 'field', 'bms_status_word (bytes 28 and 29 also bms_load_flag and bms_bus_engaged)'),
+            (25, 26, 'field', 'temp_fuse_c'),
+            (26, 30, 'field', 'pack_io_control_flags (bytes 28 and 29 also bms_load_flag and bms_bus_engaged)'),
             (30, 31, 'field', 'pack_fault_flags_b, bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (38, 39, 'field', 'bms_report_mode'),
@@ -4930,8 +4931,8 @@ class Gen2:
             (22, 24, 'field', 'voltage_high_cell_volts'),
             (24, 25, 'field', 'state_of_charge_percent'),
             (25, 29, 'field', 'battery_current_amps'),
-            (29, 30, 'field', 'bms_temperature_c'),
-            (30, 34, 'field', 'bms_status_word'),
+            (29, 30, 'field', 'temp_fuse_c'),
+            (30, 34, 'field', 'pack_io_control_flags'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'unknown', 'not understood yet (only 5 entries seen, too few to call constant)'),
             (42, 43, 'field', 'bms_report_mode'),
@@ -4949,8 +4950,8 @@ class Gen2:
             (22, 24, 'field', 'voltage_high_cell_volts'),
             (24, 25, 'field', 'state_of_charge_percent'),
             (25, 29, 'field', 'battery_current_amps'),
-            (29, 30, 'field', 'bms_temperature_c'),
-            (30, 34, 'field', 'bms_status_word'),
+            (29, 30, 'field', 'temp_fuse_c'),
+            (30, 34, 'field', 'pack_io_control_flags'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (42, 43, 'field', 'bms_report_mode'),
@@ -4978,8 +4979,8 @@ class Gen2:
             (22, 24, 'field', 'voltage_high_cell_volts'),
             (24, 25, 'field', 'state_of_charge_percent'),
             (25, 29, 'field', 'battery_current_amps'),
-            (29, 30, 'field', 'bms_temperature_c'),
-            (30, 34, 'field', 'bms_status_word (bytes 32 and 33 also bms_load_flag and bms_bus_engaged)'),
+            (29, 30, 'field', 'temp_fuse_c'),
+            (30, 34, 'field', 'pack_io_control_flags (bytes 32 and 33 also bms_load_flag and bms_bus_engaged)'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (42, 43, 'field', 'bms_report_mode'),
@@ -5040,8 +5041,8 @@ class Gen2:
             (26, 28, 'field', 'voltage_high_cell_volts'),
             (28, 29, 'field', 'state_of_charge_percent'),
             (29, 33, 'field', 'battery_current_amps'),
-            (33, 34, 'field', 'bms_temperature_c'),
-            (34, 38, 'field', 'bms_status_word'),
+            (33, 34, 'field', 'temp_fuse_c'),
+            (34, 38, 'field', 'pack_io_control_flags'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'unknown', 'not understood yet (not constant in this variant)'),
             (46, 47, 'field', 'bms_report_mode'),
@@ -5062,8 +5063,8 @@ class Gen2:
             (26, 28, 'field', 'voltage_high_cell_volts'),
             (28, 29, 'field', 'state_of_charge_percent'),
             (29, 33, 'field', 'battery_current_amps'),
-            (33, 34, 'field', 'bms_temperature_c'),
-            (34, 38, 'field', 'bms_status_word'),
+            (33, 34, 'field', 'temp_fuse_c'),
+            (34, 38, 'field', 'pack_io_control_flags'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (46, 47, 'field', 'bms_report_mode'),
@@ -5096,8 +5097,8 @@ class Gen2:
             (26, 28, 'field', 'voltage_high_cell_volts'),
             (28, 29, 'field', 'state_of_charge_percent'),
             (29, 33, 'field', 'battery_current_amps'),
-            (33, 34, 'field', 'bms_temperature_c'),
-            (34, 38, 'field', 'bms_status_word (bytes 36 and 37 also bms_load_flag and bms_bus_engaged)'),
+            (33, 34, 'field', 'temp_fuse_c'),
+            (34, 38, 'field', 'pack_io_control_flags (bytes 36 and 37 also bms_load_flag and bms_bus_engaged)'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (46, 47, 'field', 'bms_report_mode'),
@@ -5193,7 +5194,7 @@ class Gen2:
         (31, 32, 'field', 'chargers.id'),
         (32, 34, 'field', 'chargers.version'),
         (34, 38, 'field', 'chargers.serial_number'),
-        (38, 40, 'field', 'chargers.charger_type_code'),
+        (38, 40, 'field', 'chargers.status_code'),
         (40, 44, 'field', 'chargers.setpoint_voltage_volts'),
         (44, 46, 'field', 'chargers.setpt_current_a'),
         (46, 48, 'field', 'chargers.setpt_ac_input_a'),
@@ -5260,7 +5261,7 @@ class Gen2:
         for rel, name in cls.TELEMETRY_TIER_FLAG_FIELDS.get((message_type, length), {}).items():
             paint(tag + rel, 1, name)
         if (message_type, length) in cls.TELEMETRY_COLDEST_REPEAT:
-            paint(tag + cls.TELEMETRY_COLDEST_REPEAT[(message_type, length)], 1, 'pack_temperature_coldest_repeat_c')
+            paint(tag + cls.TELEMETRY_COLDEST_REPEAT[(message_type, length)], 1, 'bms_lowest_dis_allow')
         for offset, evidence in cls.TELEMETRY_RESERVED_BYTES.get((message_type, length), {}).items():
             if kinds[offset] == cls.LAYOUT_UNKNOWN:
                 kinds[offset] = cls.LAYOUT_RESERVED
@@ -5557,7 +5558,7 @@ class Gen2:
             repeat = None
             if isinstance(entry_rev, int) and entry_rev <= cls.TELEMETRY_COLDEST_REPEAT_MAX_REV:
                 repeat = BinaryTools.unpack('int8', x, tag_offset + cls.TELEMETRY_COLDEST_REPEAT[(message_type, len(x))])
-            structured_data['pack_temperature_coldest_repeat_c'] = repeat
+            structured_data['bms_lowest_dis_allow'] = repeat
         structured_data['raw_hex'] = bytes(x).hex()
 
         return {

@@ -51,7 +51,7 @@ def _assert_cells(sd, pack=True):
     assert sd['voltage_high_cell_volts'] == 3.829
     assert sd['state_of_charge_percent'] == 63
     assert sd['battery_current_amps'] == -4.321
-    assert sd['bms_temperature_c'] == 31
+    assert sd['temp_fuse_c'] == 31
     if pack:
         assert sd['pack_voltage_volts'] == 104.567
 
@@ -120,9 +120,9 @@ def test_record_one_byte_long_is_realigned_and_only_the_lost_bytes_withheld():
     # partner here) are the record's own, and fields after the marker read
     # at their real offsets, which shows the extra byte was taken out.
     cases = {
-        21: ({'battery_current_amps'}, {'state_of_charge_percent': 63, 'bms_temperature_c': 31}),
-        22: ({'battery_current_amps'}, {'state_of_charge_percent': 63, 'bms_temperature_c': 31}),
-        24: ({'battery_current_amps', 'bms_temperature_c', 'bms_status_word'}, {'state_of_charge_percent': 63}),
+        21: ({'battery_current_amps'}, {'state_of_charge_percent': 63, 'temp_fuse_c': 31}),
+        22: ({'battery_current_amps'}, {'state_of_charge_percent': 63, 'temp_fuse_c': 31}),
+        24: ({'battery_current_amps', 'temp_fuse_c', 'pack_io_control_flags'}, {'state_of_charge_percent': 63}),
     }
     for k, (withheld, shown) in cases.items():
         entry = _decode_one(_marked_record(0x4b, _cell_payload(), k))
@@ -159,7 +159,7 @@ def test_record_one_byte_long_with_an_escape_partner_after_the_marker_withholds_
     # bytes' fields (current, temperature), the SOC before them is shown.
     entry = _decode_one(_marked_before_partner(0x4b, _cell_payload(), 26))
     sd = entry['structured_data']
-    assert set(sd['corrupted_fields']) == {'battery_current_amps', 'bms_temperature_c', 'bms_status_word'}
+    assert set(sd['corrupted_fields']) == {'battery_current_amps', 'temp_fuse_c', 'pack_io_control_flags'}
     assert sd['state_of_charge_percent'] == 63 and sd['pack_voltage_volts'] == 104.567
 
 
@@ -223,7 +223,7 @@ def test_0x4b_39_decodes_with_the_43_byte_fields_and_no_pack_voltage():
     assert 'pack_voltage_volts' not in sd             # not in the record: neither shown nor withheld
     assert 'corrupted_fields' not in sd
     assert sd['bms_report_mode'] == 7 and sd['bms_sleeping'] is True
-    assert sd['bms_status_word'] == 0x0607f3d8
+    assert sd['pack_io_control_flags'] == 0x0607f3d8
     assert 'Vpack' not in entry['conditions']
     assert sd['subsecond_us'] == 432_000
 

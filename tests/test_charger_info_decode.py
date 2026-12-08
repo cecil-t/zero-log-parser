@@ -206,7 +206,7 @@ def test_record_measurements_decode_in_amps_from_rev_16():
     assert c['charger_variant'] == 42
     assert c['ac_volts_v'] == 229
     assert c['ac_current_a'] == 9.0
-    assert c['charger_type_code'] == 31
+    assert c['status_code'] == 31
     assert c['setpoint_voltage_volts'] == 114.25
     assert c['setpt_current_a'] == 31.0
     assert c['setpt_ac_input_a'] == 14

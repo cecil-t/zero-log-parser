@@ -117,7 +117,7 @@ def test_temperature_fields_exist_now_that_paired_mbb_files_confirm_them():
     # the MBB pack warmest/coldest within 1 C in about 86% of joined entries.
     for message_type in TIERS:
         out = Gen2.bms_cell_telemetry(message_type, _payload(message_type))
-        assert 'bms_temperature_c' in out['structured_data']
+        assert 'temp_fuse_c' in out['structured_data']
     for message_type in (0x4c, 0x4d):
         sd = Gen2.bms_cell_telemetry(message_type, _payload(message_type))['structured_data']
         assert 'max_cell_temp_c' in sd and 'min_cell_temp_c' in sd

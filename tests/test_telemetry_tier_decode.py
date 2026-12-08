@@ -261,22 +261,22 @@ def _repeat(raw, rev, updates=()):
 
 def test_coldest_repeat_decodes_as_signed_c_up_to_rev_15():
     for rev in (13, 14, 15):
-        assert _repeat(23, rev)['pack_temperature_coldest_repeat_c'] == 23
-        assert _repeat(0xfb, rev)['pack_temperature_coldest_repeat_c'] == -5
+        assert _repeat(23, rev)['bms_lowest_dis_allow'] == 23
+        assert _repeat(0xfb, rev)['bms_lowest_dis_allow'] == -5
 
 
 def test_coldest_repeat_is_none_from_rev_16_and_without_a_revision():
     for rev in (16, 19, 30):
-        assert _repeat(0, rev)['pack_temperature_coldest_repeat_c'] is None
-        assert _repeat(23, rev)['pack_temperature_coldest_repeat_c'] is None
+        assert _repeat(0, rev)['bms_lowest_dis_allow'] is None
+        assert _repeat(23, rev)['bms_lowest_dis_allow'] is None
     sd = Gen2.vehicle_state_telemetry_tier(0x52, _payload(0x52, 81))['structured_data']
-    assert sd['pack_temperature_coldest_repeat_c'] is None
+    assert sd['bms_lowest_dis_allow'] is None
 
 
 def test_coldest_repeat_follows_the_entry_revision_across_an_update():
     # Header rev 17; an update 15 -> 17 after the entry means it was written under 15.
-    assert _repeat(23, 17, updates=[(1_700_000_000, 15, 17)])['pack_temperature_coldest_repeat_c'] == 23
-    assert _repeat(23, 17, updates=[(1_500_000_000, 15, 17)])['pack_temperature_coldest_repeat_c'] is None
+    assert _repeat(23, 17, updates=[(1_700_000_000, 15, 17)])['bms_lowest_dis_allow'] == 23
+    assert _repeat(23, 17, updates=[(1_500_000_000, 15, 17)])['bms_lowest_dis_allow'] is None
 
 
 def test_coldest_repeat_only_on_0x52_at_81_bytes():
@@ -284,7 +284,7 @@ def test_coldest_repeat_only_on_0x52_at_81_bytes():
         fw = Gen3TelemetryFirmware(14)
         sd = Gen2.vehicle_state_telemetry_tier(message_type, _payload(message_type, length),
                                                firmware=fw, timestamp=1_600_000_000)['structured_data']
-        assert 'pack_temperature_coldest_repeat_c' not in sd, (message_type, length)
+        assert 'bms_lowest_dis_allow' not in sd, (message_type, length)
     layout = Gen2.payload_layout(0x52, 81)
-    assert (80, 81, 'field', 'pack_temperature_coldest_repeat_c') in layout
+    assert (80, 81, 'field', 'bms_lowest_dis_allow') in layout
     assert not any(kind == 'unknown' for _s, _e, kind, _l in layout)

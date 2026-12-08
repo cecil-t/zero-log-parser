@@ -70,12 +70,12 @@ def test_entry_running_into_a_copied_page_is_withheld():
     n, sd = _run(buf, span)
     assert n == 1
     # the entry crosses at payload offset 26: the status word, flags and mode are foreign
-    assert {'bms_status_word', 'bms_report_mode', 'bms_report_mode_label'} <= set(sd['corrupted_fields'])
+    assert {'pack_io_control_flags', 'bms_report_mode', 'bms_report_mode_label'} <= set(sd['corrupted_fields'])
     for k in sd['corrupted_fields']:
         assert sd[k] is None
     # the cell block and SOC before the boundary stay
     assert sd['voltage_low_cell_volts'] == 3.906 and sd['state_of_charge_percent'] == 80
-    assert sd['battery_current_amps'] == -1.5 and sd['bms_temperature_c'] == 18
+    assert sd['battery_current_amps'] == -1.5 and sd['temp_fuse_c'] == 18
 
 
 def test_entry_whose_page_continues_is_unchanged():
