@@ -147,25 +147,35 @@ def test_discharge_limit_under_a_page_marker_is_withheld():
 
 # --- adjusted capacity in 0x4C ----------------------------------------------------------
 
-def test_0x4c_capacity_register_without_a_twin():
+def test_0x4c_adj_pack_capacity_without_est():
     for (message_type, length), at in (((0x4c, 61), 54), ((0x4c, 63), 56)):
         assert Gen2.BMS_CAPACITY_OFFSETS[(message_type, length)] == (at,)
         payload = _payload(message_type, length)
-        payload[at:at + 3] = (138_512).to_bytes(3, 'little')
+        payload[at:at + 4] = (138_512).to_bytes(4, 'little')
         out = _decode(message_type, payload)
         sd = out['structured_data']
-        assert sd['full_charge_capacity_ah'] == 138.512 and 'full_charge_capacity_twin_ah' not in sd
+        assert sd['adj_pack_cap_mah'] == 138_512 and 'est_pack_cap_mah' not in sd
         assert 'Cap:138.512Ah' in out['conditions']
-        payload[at:at + 3] = b'\xff\xff\xff'
-        assert _decode(message_type, payload)['structured_data']['full_charge_capacity_ah'] is None
+        payload[at:at + 4] = b'\xff\xff\xff\xff'
+        out = _decode(message_type, payload)
+        assert out['structured_data']['adj_pack_cap_mah'] is None and 'Cap:n/aAh' in out['conditions']
 
 
 def test_0x4c_capacity_under_a_page_marker_is_withheld():
     payload = _payload(0x4c, 63)
-    payload[56:59] = (141_002).to_bytes(3, 'little')
+    payload[56:60] = (141_002).to_bytes(4, 'little')
     payload[55:59] = MARK
     sd = _decode_paged(0x4c, payload)['structured_data']
-    assert 'full_charge_capacity_ah' in sd['corrupted_fields'] and sd['full_charge_capacity_ah'] is None
+    assert 'adj_pack_cap_mah' in sd['corrupted_fields'] and sd['adj_pack_cap_mah'] is None
+
+
+def test_0x4c_capacity_with_a_page_marker_over_its_fourth_byte_is_withheld():
+    payload = _payload(0x4c, 63)
+    payload[56:60] = (141_002).to_bytes(4, 'little')
+    assert _decode_paged(0x4c, payload)['structured_data']['adj_pack_cap_mah'] == 141_002
+    payload[59:63] = MARK
+    sd = _decode_paged(0x4c, payload)['structured_data']
+    assert 'adj_pack_cap_mah' in sd['corrupted_fields'] and sd['adj_pack_cap_mah'] is None
 
 
 # --- pack voltage unreadable flag in 0x4D --------------------------------------------------

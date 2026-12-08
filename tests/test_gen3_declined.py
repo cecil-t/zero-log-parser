@@ -251,7 +251,7 @@ def test_short_0x4d_and_0x4c_decode_the_head_and_leave_the_tail_raw():
         _assert_cells(sd, pack=False)
         assert sd['bms_report_mode'] == 7
         for name in ('pack_voltage_volts', 'min_cell_temp_c', 'max_cell_temp_c',
-                     'full_charge_capacity_ah', 'max_chg_amps'):
+                     'adj_pack_cap_mah', 'max_chg_amps'):
             assert name not in sd, (hex(message_type), name)
         assert sd['raw_hex'] == bytes(payload).hex()     # the tail is kept, undecoded
         kinds = {i: k for a, b, k, _ in Gen2.payload_layout(message_type, length) for i in range(a, b)}

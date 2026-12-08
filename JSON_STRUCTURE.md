@@ -630,6 +630,7 @@ Beside the cell voltages, SOC, current and pack voltage (`BMS Cell Telemetry`):
 - `sensor_read_failures`: byte 0 of the datasheet's four-byte word. `pack_current_unreadable` is its bit 5 (0x20), "pack_current_ma unreadable"; null when the byte is not a reading
 - `pack_voltage_unreadable` (0x4B, and 0x4D at 69 and 71 bytes): bit 10 of the same word (byte 1 reads 4), "pack_voltage_mv unreadable"; null when byte 1 holds anything but 0 or 4
 - `bms_faults`, `bms_faults_active`: byte 0 of the datasheet's fault word and the names of its set bits
+- `adj_pack_cap_mah` (0x4C and 0x4D) and `est_pack_cap_mah` (0x4D): the adjusted and estimated pack capacity, mAh, four bytes as read. Null over 200,000 mAh, which no pack reaches (real values reach about 185,000 mAh): such a value is other data or fill in the capacity bytes, not a reading. A page marker over any of the four bytes withholds the value, as for every field. The TXT output prints both in mAh
 - `bms_report_mode`, `bms_report_mode_label` (7 = "active"): payload byte 38 (0x4B shape). The datasheet calls this byte `num_cmu_boards`, but in the logs it changes from record to record within a file (0 to 8), so it is kept under its own name until that is settled
 
 ### Gen3 key names and units
@@ -648,6 +649,8 @@ Fork-only Gen3 keys follow the names and units of the Gen3 datasheet. Renamed, r
 | `chargers[].dc_output_voltage_volts` | `chargers[].dc_output_mv` | V to mV (x1000) |
 | `chargers[].max_charge_voltage_volts` | `chargers[].max_charge_voltage_mv` | V to mV (x1000) |
 | `chargers[].setpoint_voltage_volts` | `chargers[].setpt_voltage_mv` | V to mV (x1000) |
+| `full_charge_capacity_ah` | `adj_pack_cap_mah` | Ah to mAh (x1000), read as 4 bytes; null over 200,000 mAh |
+| `full_charge_capacity_twin_ah` | `est_pack_cap_mah` | Ah to mAh (x1000), read as 4 bytes; null over 200,000 mAh |
 | `pack_fault_flags_a` | `pack_voltage_unreadable` | the byte (0 or 4) becomes false or true |
 | `pack_fault_flags_b` | retired: the same byte as `bms_faults` | |
 | `bms_load_flag`, `bms_bus_engaged` | retired: bits of `pack_io_control_flags`, named in `pack_io_control_flags_active` | |

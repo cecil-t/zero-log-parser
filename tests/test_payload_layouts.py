@@ -140,6 +140,8 @@ def _payload(message_type, length):
         buf[11], buf[30] = 0, 0
         for lo_hi in Gen2.BMS_CELL_TEMPERATURE_OFFSETS.get((message_type, length), ()):
             buf[lo_hi] = 20
+        for at in Gen2.BMS_CAPACITY_OFFSETS.get((message_type, length), ()):   # a capacity a pack can have
+            struct.pack_into('<I', buf, at, 140000)
         if (message_type, length) in Gen2.BMS_CELL_TELEMETRY_SHORT:   # the short variants take plausible cells only
             struct.pack_into('<HHH', buf, 14 + shift, 3800, 3790, 3850)
             buf[20 + shift] = 55

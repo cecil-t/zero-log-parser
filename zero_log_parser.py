@@ -408,6 +408,8 @@ TXT_UNIT_BY_KEY = {
     'max_pack_temp_celsius': '\u00b0C',   # Batt Dischg Cur Limited
     'is_current_limited': '',           # Batt Dischg Cur Limited, a flag
     'nominal_capacity_mah': 'mAh',      # BMS SOC Data
+    'adj_pack_cap_mah': 'mAh',          # Gen3 BMS Cell Telemetry
+    'est_pack_cap_mah': 'mAh',          # Gen3 BMS Cell Telemetry
 }
 
 # Text output: a fixed number of decimals for a key of one event, with its unit
@@ -4140,13 +4142,17 @@ class Gen2:
         (0x4c, 61): (47, 48), (0x4c, 63): (49, 50),
         (0x4d, 69): (51, 52), (0x4d, 71): (53, 54),
     }
-    # (message_type, payload length) -> (register, twin) u24 LE, mAh, absolute offsets.
-    # 0x4C has the register only (the datasheet's adj_pack_cap_mah; its high
-    # byte is declared reserved, as in 0x4D). Evidence for 0x4C (analysis/
-    # gen3_bms_d4.md section 5.4): within 500 mAh of the nearest 0x4D register
-    # in 5,095 of 5,193 records, and of the BMS's own CapEst text line in 374
-    # of 374.
+    # (message_type, payload length) -> (adj_pack_cap_mah, est_pack_cap_mah)
+    # u32 LE, mAh, absolute offsets, as the datasheet reads them. 0x4C has
+    # adj_pack_cap_mah only. Evidence for 0x4C: within 500 mAh of the nearest
+    # 0x4D value in 5,095 of 5,193 records, and of the BMS's own CapEst text
+    # line in 374 of 374.
     BMS_CAPACITY_OFFSETS = {(0x4c, 61): (54,), (0x4c, 63): (56,), (0x4d, 69): (58, 65), (0x4d, 71): (60, 67)}
+    # A capacity no pack can have is not a reading: real values reach
+    # 185,023 mAh (the largest packs about 181,000), and the values over this
+    # bound start at 262,144 mAh, all of them other data or fill in the
+    # capacity bytes (0xf0f0f0f0 and 0xffffffff included).
+    BMS_CAPACITY_MAX_MAH = 200000
     # (message_type, payload length) -> u16 LE charge current limit, A, absolute offset.
     BMS_CHARGE_LIMIT_OFFSETS = {
         (0x4c, 61): 52, (0x4c, 63): 54, (0x4d, 69): 56, (0x4d, 71): 58,
@@ -4387,11 +4393,9 @@ class Gen2:
             data['max_cell_temp_c'] = temperature_at(hottest_at)
 
         if key in cls.BMS_CAPACITY_OFFSETS:
-            for name, at in zip(('full_charge_capacity_ah', 'full_charge_capacity_twin_ah'),
-                                cls.BMS_CAPACITY_OFFSETS[key]):
-                raw = bytes(x[at:at + 3])
-                value = BinaryTools.le_fit(x, at, 3)
-                data[name] = None if value is None or raw in (b'\xf0\xf0\xf0', b'\xff\xff\xff') else value / 1000.0
+            for name, at in zip(('adj_pack_cap_mah', 'est_pack_cap_mah'), cls.BMS_CAPACITY_OFFSETS[key]):
+                value = BinaryTools.unpack('uint32', x, at) if len(x) >= at + 4 else None
+                data[name] = None if value is None or value > cls.BMS_CAPACITY_MAX_MAH else value
 
         if key in cls.BMS_CHARGE_LIMIT_OFFSETS:
             limit = BinaryTools.unpack('uint16', x, cls.BMS_CHARGE_LIMIT_OFFSETS[key])
@@ -4417,9 +4421,9 @@ class Gen2:
         if 'lowest_cell_index' in data:
             conditions.append('Cells:low#{} high#{}'.format(
                 *('n/a' if data[k] is None else data[k] for k in ('lowest_cell_index', 'highest_cell_index'))))
-        if 'full_charge_capacity_ah' in data:
-            v = data['full_charge_capacity_ah']
-            conditions.append(f"Cap:{'n/a' if v is None else format(v, '.3f')}Ah")
+        if 'adj_pack_cap_mah' in data:
+            v = data['adj_pack_cap_mah']
+            conditions.append(f"Cap:{'n/a' if v is None else format(v / 1000.0, '.3f')}Ah")
         if 'max_chg_amps' in data:
             v = data['max_chg_amps']
             conditions.append(f"ChgLim:{'n/a' if v is None else v}A")
@@ -5002,8 +5006,7 @@ class Gen2:
             (49, 50, 'field', 'soc_meas_disch_pct'),
             (50, 52, 'field', 'max_disch_amps'),
             (52, 54, 'field', 'max_chg_amps'),
-            (54, 57, 'field', 'full_charge_capacity_ah'),
-            (57, 58, 'reserved', 'constant 0x00 in all 2448 of 4866 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
+            (54, 58, 'field', 'adj_pack_cap_mah'),
             (58, 59, 'unknown', 'not understood yet'),
             (59, 61, 'field', 'cell_imbalance_mv'),
         ),
@@ -5033,8 +5036,7 @@ class Gen2:
             (51, 52, 'field', 'soc_meas_disch_pct'),
             (52, 54, 'field', 'max_disch_amps'),
             (54, 56, 'field', 'max_chg_amps'),
-            (56, 59, 'field', 'full_charge_capacity_ah'),
-            (59, 60, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
+            (56, 60, 'field', 'adj_pack_cap_mah'),
             (60, 61, 'unknown', 'not understood yet'),
             (61, 63, 'field', 'cell_imbalance_mv'),
         ),
@@ -5115,12 +5117,10 @@ class Gen2:
             (53, 54, 'field', 'soc_meas_disch_pct'),
             (54, 56, 'field', 'max_disch_amps'),
             (56, 58, 'field', 'max_chg_amps'),
-            (58, 61, 'field', 'full_charge_capacity_ah'),
-            (61, 62, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
+            (58, 62, 'field', 'adj_pack_cap_mah'),
             (62, 63, 'unknown', 'not understood yet'),
             (63, 65, 'field', 'cell_imbalance_mv'),
-            (65, 68, 'field', 'full_charge_capacity_twin_ah'),
-            (68, 69, 'reserved', 'constant 0x00 in all 9214 of 17911 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
+            (65, 69, 'field', 'est_pack_cap_mah'),
         ),
         (0x4d, 71): (
             (0, 4, 'field', 'subsecond_us'),
@@ -5151,12 +5151,10 @@ class Gen2:
             (55, 56, 'field', 'soc_meas_disch_pct'),
             (56, 58, 'field', 'max_disch_amps'),
             (58, 60, 'field', 'max_chg_amps'),
-            (60, 63, 'field', 'full_charge_capacity_ah'),
-            (63, 64, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
+            (60, 64, 'field', 'adj_pack_cap_mah'),
             (64, 65, 'unknown', 'not understood yet'),
             (65, 67, 'field', 'cell_imbalance_mv'),
-            (67, 70, 'field', 'full_charge_capacity_twin_ah'),
-            (70, 71, 'reserved', 'constant 0x00 in all 5958 of 14205 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
+            (67, 71, 'field', 'est_pack_cap_mah'),
         ),
         (0x4d, 89): (
             (0, 4, 'field', 'subsecond_us'),

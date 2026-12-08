@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from zero_log_parser import Gen2
+from zero_log_parser import Gen2, TXT_UNIT_BY_KEY
 
 SHIFT = {0x4b: 0, 0x4c: 4, 0x4d: 8}
 VARIANTS = [(0x4b, 43), (0x4b, 45), (0x4c, 61), (0x4c, 63), (0x4d, 69), (0x4d, 71)]
@@ -112,25 +112,40 @@ def test_cell_temperatures_at_the_variant_offsets_and_not_on_0x4b():
         assert 'max_cell_temp_c' not in sd
 
 
-def test_full_charge_capacity_register_and_twin_on_0x4d():
+def test_adj_and_est_pack_capacity_on_0x4d():
     for (message_type, length), offsets in Gen2.BMS_CAPACITY_OFFSETS.items():
         if len(offsets) != 2:
-            continue  # 0x4C has the register only (tests/test_gen3_bms_d4.py)
+            continue  # 0x4C has adj_pack_cap_mah only (tests/test_gen3_bms_d4.py)
         a, b = offsets
         payload = bytearray([1]) * length
         struct.pack_into('<I', payload, 0, 123000)
-        payload[a:a + 3] = (140344).to_bytes(3, 'little')
-        payload[b:b + 3] = (140283).to_bytes(3, 'little')
+        struct.pack_into('<I', payload, a, 140344)
+        struct.pack_into('<I', payload, b, 140283)
         sd = _decode(message_type, payload)['structured_data']
-        assert sd['full_charge_capacity_ah'] == 140.344
-        assert sd['full_charge_capacity_twin_ah'] == 140.283
-        payload[a:a + 3] = b'\xf0\xf0\xf0'
-        payload[b:b + 3] = b'\xff\xff\xff'
+        assert sd['adj_pack_cap_mah'] == 140344
+        assert sd['est_pack_cap_mah'] == 140283
+        payload[a:a + 4] = b'\xf0\xf0\xf0\xf0'
+        payload[b:b + 4] = b'\xff\xff\xff\xff'
         sd = _decode(message_type, payload)['structured_data']
-        assert sd['full_charge_capacity_ah'] is None and sd['full_charge_capacity_twin_ah'] is None
+        assert sd['adj_pack_cap_mah'] is None and sd['est_pack_cap_mah'] is None
     assert {k for k, v in Gen2.BMS_CAPACITY_OFFSETS.items() if len(v) == 2} == {(0x4d, 69), (0x4d, 71)}
     sd = _decode(0x4b, _payload(0x4b, 45))['structured_data']
-    assert 'full_charge_capacity_ah' not in sd
+    assert 'adj_pack_cap_mah' not in sd
+    assert TXT_UNIT_BY_KEY['adj_pack_cap_mah'] == TXT_UNIT_BY_KEY['est_pack_cap_mah'] == 'mAh'
+
+
+def test_pack_capacity_over_the_bound_is_withheld():
+    """A capacity no pack can have (over 200,000 mAh) is not a reading; a high 4th byte makes one."""
+    a, b = Gen2.BMS_CAPACITY_OFFSETS[(0x4d, 69)]
+    payload = bytearray([1]) * 69
+    struct.pack_into('<I', payload, 0, 123000)
+    struct.pack_into('<I', payload, a, 200000)
+    struct.pack_into('<I', payload, b, 200001)
+    sd = _decode(0x4d, payload)['structured_data']
+    assert sd['adj_pack_cap_mah'] == 200000 and sd['est_pack_cap_mah'] is None
+    payload[a:a + 4] = (88101).to_bytes(3, 'little') + b'\x80'      # 3 bytes read as 88.101 Ah
+    sd = _decode(0x4d, payload)['structured_data']
+    assert sd['adj_pack_cap_mah'] is None
 
 
 def test_charge_current_limit_u16_with_sentinels_as_none():
