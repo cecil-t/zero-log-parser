@@ -62,10 +62,11 @@ def test_report_mode_labels_only_the_confirmed_value():
 
 def test_bms_temperature_byte_at_payload_25():
     for message_type, length in VARIANTS:
-        sd = _decode(message_type, _payload(message_type, length, p25=21))['structured_data']
-        assert sd['temp_fuse_c'] == 21
-        sd = _decode(message_type, _payload(message_type, length, p25=0xff))['structured_data']
-        assert sd['temp_fuse_c'] is None
+        out = _decode(message_type, _payload(message_type, length, p25=21))
+        assert out['structured_data']['temp_fuse_c'] == 21
+        assert 'Tfuse:21C' in out['conditions'] and 'Tbms' not in out['conditions']
+        out = _decode(message_type, _payload(message_type, length, p25=0xff))
+        assert out['structured_data']['temp_fuse_c'] is None and 'Tfuse:n/aC' in out['conditions']
 
 
 def test_no_separate_load_and_bus_keys():

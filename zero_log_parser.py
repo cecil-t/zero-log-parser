@@ -4414,7 +4414,7 @@ class Gen2:
             data['cell_imbalance_mv'] = None if BinaryTools.unpack('uint16', x, at) in cls.BMS_U16_SENTINELS \
                 else BinaryTools.unpack('int16', x, at)
 
-        for name, text in (('temp_fuse_c', 'Tbms'), ('max_cell_temp_c', 'Tcellmax'),
+        for name, text in (('temp_fuse_c', 'Tfuse'), ('max_cell_temp_c', 'Tcellmax'),
                            ('min_cell_temp_c', 'Tcellmin')):
             if name in data:
                 conditions.append(f"{text}:{'n/a' if data[name] is None else data[name]}C")
