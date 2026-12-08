@@ -222,7 +222,7 @@ def test_0x4b_39_decodes_with_the_43_byte_fields_and_no_pack_voltage():
     _assert_cells(sd, pack=False)
     assert 'pack_voltage_volts' not in sd             # not in the record: neither shown nor withheld
     assert 'corrupted_fields' not in sd
-    assert sd['bms_report_mode'] == 7 and sd['bms_sleeping'] is True
+    assert sd['bms_report_mode'] == 7 and sd['pack_current_unreadable'] is True
     assert sd['pack_io_control_flags'] == 0x0607f3d8
     assert 'Vpack' not in entry['conditions']
     assert sd['subsecond_us'] == 432_000

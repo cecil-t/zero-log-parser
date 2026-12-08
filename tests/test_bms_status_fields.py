@@ -1,6 +1,6 @@
 """
 Tests for the BMS-side fields added to Gen2.bms_cell_telemetry() beyond the
-cell-voltage block: sleep indicator, report mode, temperature bytes, load
+cell-voltage block: sensor failure byte, report mode, temperature bytes, load
 and bus flags, hottest/coldest cell temperature, full-charge capacity and its
 twin, charge current limit and the 0x4B fault-flag bytes. Evidence:
 analysis/bms_fields_and_text_events.md. Offsets are payload offsets of the
@@ -39,14 +39,14 @@ def _decode(message_type, payload):
     return Gen2.bms_cell_telemetry(message_type, payload)
 
 
-def test_sleep_indicator_and_boolean_on_every_variant():
+def test_failure_byte_and_current_unreadable_bit_on_every_variant():
     for message_type, length in VARIANTS:
-        for raw, expected in ((0x00, False), (0x20, True), (0x40, None), (0x60, None)):
+        for raw, expected in ((0x00, False), (0x20, True), (0x40, False), (0x60, True), (0x10, False)):
             sd = _decode(message_type, _payload(message_type, length, p10=raw))['structured_data']
             assert sd['sensor_read_failures'] == raw
-            assert sd['bms_sleeping'] is expected
+            assert sd['pack_current_unreadable'] is expected
         sd = _decode(message_type, _payload(message_type, length, p10=0xff))['structured_data']
-        assert sd['sensor_read_failures'] is None and sd['bms_sleeping'] is None
+        assert sd['sensor_read_failures'] is None and sd['pack_current_unreadable'] is None
 
 
 def test_report_mode_labels_only_the_confirmed_value():
@@ -163,3 +163,16 @@ def test_status_word_is_the_four_bytes_at_payload_26_on_every_variant_and_placeh
 
 def test_0x4b_at_43_bytes_has_no_unknown_byte_left():
     assert all(kind != 'unknown' for _, _, kind, _ in Gen2.payload_layout(0x4b, 43))
+
+
+def test_current_unreadable_rule_reads_only_the_exact_byte():
+    # unloaded cell 0: with the failure byte exactly 0x20 the unloaded cell,
+    # SOC and current are not readings; with 0x60 (bit 5 and another bit)
+    # the rule does not apply, as before
+    for message_type, length in VARIANTS:
+        sd = _decode(message_type, _payload(message_type, length, p10=0x20, p16=0, p17=0))['structured_data']
+        assert sd['pack_current_unreadable'] is True
+        assert sd['voltage_unloaded_cell_volts'] is None and sd['state_of_charge_percent'] is None
+        sd = _decode(message_type, _payload(message_type, length, p10=0x60, p16=0, p17=0))['structured_data']
+        assert sd['pack_current_unreadable'] is True
+        assert sd['voltage_unloaded_cell_volts'] == 0 and sd['state_of_charge_percent'] == 1

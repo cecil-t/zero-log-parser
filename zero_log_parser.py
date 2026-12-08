@@ -4260,11 +4260,12 @@ class Gen2:
         conditions = []
 
         # payload 10: the datasheet's sensor_read_failures (byte 0 of its
-        # u32). bms_sleeping reads 0x20 as sleeping and 0x00 as awake; other
-        # values are combinations (0x40, 0x60, ...) left numeric.
-        sleep = byte_at(10 + shift)
-        data['sensor_read_failures'] = sleep
-        data['bms_sleeping'] = None if sleep not in (0x00, 0x20) else sleep == 0x20
+        # u32). Bit 5 (0x20) is the datasheet's "pack_current_ma unreadable":
+        # pack_current_unreadable. On those records the current field holds
+        # values far from any reading, with SOC 0.
+        failures = byte_at(10 + shift)
+        data['sensor_read_failures'] = failures
+        data['pack_current_unreadable'] = None if failures is None else bool(failures & 0x20)
 
         # payload 38: report mode. 7 is "active": bus engaged, MBB in RUN/CHRG/STOP,
         # at or above 10 A in 62% of entries. Other values stay numeric.
@@ -4443,11 +4444,11 @@ class Gen2:
 
         status, status_conditions = cls.bms_telemetry_status_fields(message_type, x)
         structured_data.update(status)
-        # Written while the BMS sleeps: the record says so (sleep indicator)
-        # and holds no unloaded-cell reading, and its SOC and current are not
-        # readings either (SOC 0, current 0). The pack and cell voltages are
-        # real and stay.
-        if voltage_unloaded == 0 and status.get('bms_sleeping') is True:
+        # sensor_read_failures exactly 0x20 (the pack current unreadable and
+        # no other failure) and no unloaded-cell reading: the record says
+        # its unloaded cell, SOC and current are not readings. The pack and
+        # cell voltages are real and stay.
+        if voltage_unloaded == 0 and status.get('sensor_read_failures') == cls.BMS_CURRENT_UNREADABLE_ONLY:
             structured_data['voltage_unloaded_cell_volts'] = None
             structured_data['state_of_charge_percent'] = None
             structured_data['battery_current_amps'] = None
@@ -4489,6 +4490,8 @@ class Gen2:
         }
 
     CELL_SOC_ZERO_FULL_PACK_VOLTS = 100
+    # sensor_read_failures byte 0 with only bit 5 (pack current unreadable) set
+    BMS_CURRENT_UNREADABLE_ONLY = 0x20
 
     @staticmethod
     def _cell_reading_not_reported(voltage_low, voltage_unloaded, voltage_high, soc, pack_volts):
@@ -4538,19 +4541,20 @@ class Gen2:
         cell, SOC and current whose own bytes are intact are shown at the
         record's own values and taken out of withheld (the set of field names
         about to be withheld); those whose own bytes are damaged are added to
-        it. Mutates both. When the sleep fields are withheld as well, the
+        it. Mutates both. When the failure flags are withheld as well, the
         three are withheld. Records where no input of the rule is damaged,
-        and records written while the BMS sleeps, are left alone."""
+        and records whose failure byte is exactly 0x20, are left alone."""
         if message_type not in cls.BMS_CELL_TELEMETRY_TIERS:
             return
         outputs = ('voltage_unloaded_cell_volts', 'state_of_charge_percent', 'battery_current_amps')
-        if withheld & {'bms_sleeping', 'sensor_read_failures'}:
-            # The sleep reading is damaged too, so whether these were taken
+        if withheld & {'pack_current_unreadable', 'sensor_read_failures'}:
+            # The failure flags are damaged too, so whether these were taken
             # at all is not known: they are withheld.
             if structured_data.get('voltage_unloaded_cell_volts') is None:
                 withheld.update(outputs)
             return
-        if not damaged & cls.CELL_RULE_INPUTS or structured_data.get('bms_sleeping') is True:
+        if not damaged & cls.CELL_RULE_INPUTS \
+                or structured_data.get('sensor_read_failures') == cls.BMS_CURRENT_UNREADABLE_ONLY:
             return
         base = cls.BMS_CELL_TELEMETRY_FIELD_BASE + cls.BMS_CELL_TELEMETRY_TIERS[message_type][0]
         if len(message) < base + 11:
