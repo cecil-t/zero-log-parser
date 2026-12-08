@@ -18,12 +18,12 @@ def _fw(rev):
 
 def test_fields_at_rev_17_and_later():
     sd = Gen2.charging_state(_payload(), firmware=_fw(30), timestamp=1)['structured_data']
-    assert sd['charge_voltage_target_volts'] == 117.6 and sd['charge_target_pct'] == 80
+    assert sd['charging_target_mv'] == 117600 and sd['charge_target_pct'] == 80
     assert sd['charge_current_a'] == 18.0 and sd['evse_allowed_current_a'] == 10
     assert sd['schedule_charge_enabled'] is False and sd['charging_enabled'] is True and sd['evse_disconnect_flags'] == 0
     assert (sd['schedule_window_a_duration_min'], sd['schedule_window_a_start_min'],
             sd['schedule_window_b_duration_min'], sd['schedule_window_b_start_min']) == (420, 1020, 600, 1260)
-    assert sd['hard_charge_voltage_target_volts'] == 106.0
+    assert sd['hard_charge_target_mv'] == 106000
     assert sd['raw_hex'] == bytes(_payload()).hex()
     # the two undecoded fields are not exposed as values
     assert not any(k in sd for k in ('evse_pilot_current_a', 'charger_output_current_amps'))
@@ -53,7 +53,7 @@ def test_target_127_is_no_limit():
 
 
 def test_hard_target_zero_is_disabled():
-    assert Gen2.charging_state(_payload(hard=0), firmware=_fw(30), timestamp=1)['structured_data']['hard_charge_voltage_target_volts'] is None
+    assert Gen2.charging_state(_payload(hard=0), firmware=_fw(30), timestamp=1)['structured_data']['hard_charge_target_mv'] is None
 
 
 def test_wrong_length_or_bad_prefix_falls_back():

@@ -198,16 +198,16 @@ def test_record_measurements_decode_in_amps_from_rev_16():
     rec = _measured_record((23, 9, 31))
     out = Gen2.charger_info(_payload(rec), firmware=Gen3TelemetryFirmware(16), timestamp=1_600_000_000)
     c = out['structured_data']['chargers'][0]
-    assert c['dc_output_voltage_volts'] == 109.875
+    assert c['dc_output_mv'] == 109875
     assert c['dc_current_a'] == 23.0
     assert c['max_charge_current_a'] == 4321.0
-    assert c['max_charge_voltage_volts'] == 121.0
+    assert c['max_charge_voltage_mv'] == 121000
     assert c['cmd_in_a'] == 13
     assert c['charger_variant'] == 42
     assert c['ac_volts_v'] == 229
     assert c['ac_current_a'] == 9.0
     assert c['status_code'] == 31
-    assert c['setpoint_voltage_volts'] == 114.25
+    assert c['setpt_voltage_mv'] == 114250
     assert c['setpt_current_a'] == 31.0
     assert c['setpt_ac_input_a'] == 14
     assert c['en_flag'] == 1
@@ -231,7 +231,7 @@ def test_record_currents_are_withheld_without_a_known_revision():
         c = out['structured_data']['chargers'][0]
         assert c['dc_current_a'] is None and c['ac_current_a'] is None and c['setpt_current_a'] is None
         assert c['max_charge_current_a'] is None
-        assert c['dc_output_voltage_volts'] == 109.875           # the rest does not depend on the revision
+        assert c['dc_output_mv'] == 109875           # the rest does not depend on the revision
         assert 'out 109.875V n/aA' in out['conditions']
 
 
@@ -249,7 +249,7 @@ def test_second_record_reads_its_own_measurements():
     struct.pack_into('<I', second, 12, 110001)
     sd = Gen2.charger_info(_payload(first, second), firmware=Gen3TelemetryFirmware(20), timestamp=1)['structured_data']
     assert [c['dc_current_a'] for c in sd['chargers']] == [10.0, 11.0]
-    assert [c['dc_output_voltage_volts'] for c in sd['chargers']] == [109.875, 110.001]
+    assert [c['dc_output_mv'] for c in sd['chargers']] == [109875, 110001]
 
 
 def _collected(payload, timestamp):

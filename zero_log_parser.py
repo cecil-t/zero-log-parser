@@ -3653,10 +3653,10 @@ class Gen2:
             chargers.append({
                 'name': name_text.decode('ascii').strip(),
                 'flags': BinaryTools.unpack('uint16', record, 10),
-                'dc_output_voltage_volts': BinaryTools.unpack('uint32', record, 12) / 1000.0,
+                'dc_output_mv': BinaryTools.unpack('uint32', record, 12),
                 'dc_current_a': cls.charger_current(record, 16, rev),
                 'max_charge_current_a': cls.charger_current(record, 18, rev),
-                'max_charge_voltage_volts': BinaryTools.unpack('uint32', record, 20) / 1000.0,
+                'max_charge_voltage_mv': BinaryTools.unpack('uint32', record, 20),
                 'cmd_in_a': BinaryTools.unpack('uint8', record, 24),
                 'charger_variant': BinaryTools.unpack('uint8', record, 25),
                 'ac_volts_v': BinaryTools.unpack('uint8', record, 26),
@@ -3667,7 +3667,7 @@ class Gen2:
                 'version': BinaryTools.unpack('uint16', record, 32),
                 'serial_number': BinaryTools.unpack('uint32', record, 34),
                 'status_code': BinaryTools.unpack('uint16', record, 38),
-                'setpoint_voltage_volts': BinaryTools.unpack('uint32', record, 40) / 1000.0,
+                'setpt_voltage_mv': BinaryTools.unpack('uint32', record, 40),
                 'setpt_current_a': cls.charger_current(record, 44, rev),
                 'setpt_ac_input_a': BinaryTools.unpack('uint16', record, 46),
                 'en_flag': BinaryTools.unpack('uint8', record, 48),
@@ -3687,7 +3687,7 @@ class Gen2:
         conditions = '; '.join(
             f"{c['name']} id {c['id']}, serial {c['serial_number']}, "
             f"version {c['version']}, {c['hertz']} Hz, "
-            f"out {c['dc_output_voltage_volts']:.3f}V {amps(c['dc_current_a'])}A, "
+            f"out {c['dc_output_mv'] / 1000.0:.3f}V {amps(c['dc_current_a'])}A, "
             f"AC {c['ac_volts_v']}V {amps(c['ac_current_a'])}A, "
             f"{temperature(c['temp_c'])}"
             f"{'enabled' if c['en_flag'] else 'disabled'}"
@@ -3832,7 +3832,7 @@ class Gen2:
         hard = BinaryTools.unpack('uint32', p, 0x15)
         structured_data = dict(prefix)
         structured_data.update({
-            'charge_voltage_target_volts': BinaryTools.unpack('uint32', p, 0x00) / 1000.0,
+            'charging_target_mv': BinaryTools.unpack('uint32', p, 0x00),
             'charge_target_pct': None if target == cls.CHARGING_TARGET_NO_LIMIT or target > 100 else target,
             'charge_current_a': None if rev is None else
                 (current / 1000.0 if rev <= cls.CHARGER_CURRENT_MA_MAX_REV else float(current)),
@@ -3848,14 +3848,14 @@ class Gen2:
         structured_data.update({
             'charging_enabled': flag(p[0x13]),
             'evse_allowed_current_a': p[0x14],
-            'hard_charge_voltage_target_volts': None if hard == 0 else hard / 1000.0,
+            'hard_charge_target_mv': None if hard == 0 else hard,
             'raw_hex': bytes(x).hex(),
         })
         sd = structured_data
         conditions = 'Target:%s, I:%s, Vtarget:%.1fV, Schedule:%s' % (
             'none' if sd['charge_target_pct'] is None else '%d%%' % sd['charge_target_pct'],
             'n/a' if sd['charge_current_a'] is None else '%gA' % sd['charge_current_a'],
-            sd['charge_voltage_target_volts'],
+            sd['charging_target_mv'] / 1000.0,
             'on' if sd['schedule_charge_enabled'] else 'off')
         # a periodic record, like the 0x48 and 0x51-0x53 telemetry, not a state change
         return {'event': 'Charging State', 'conditions': conditions, 'structured_data': structured_data, 'log_level': 'INFO'}
@@ -4823,7 +4823,7 @@ class Gen2:
             (0, 4, 'field', 'subsecond_us'),
             (4, 5, 'field', 'sequence'),
             (5, 6, 'field', 'marker'),
-            (6, 10, 'field', 'charge_voltage_target_volts'),
+            (6, 10, 'field', 'charging_target_mv'),
             (10, 12, 'unknown', 'not understood yet (EVSE pilot current per the datasheet)'),
             (12, 13, 'field', 'charge_target_pct'),
             (13, 15, 'unknown', 'not understood yet (charger output current per the datasheet)'),
@@ -4833,7 +4833,7 @@ class Gen2:
             (21, 25, 'field', 'schedule windows'),
             (25, 26, 'field', 'charging_enabled'),
             (26, 27, 'field', 'evse_allowed_current_a'),
-            (27, 31, 'field', 'hard_charge_voltage_target_volts'),
+            (27, 31, 'field', 'hard_charge_target_mv'),
         ),
         (0x26, 6): (
             (0, 2, 'field', 'motor_temp_celsius'),
@@ -5185,10 +5185,10 @@ class Gen2:
     CHARGER_RECORD_LAYOUT = (
         (0, 10, 'field', 'chargers.name'),
         (10, 12, 'field', 'chargers.flags'),
-        (12, 16, 'field', 'chargers.dc_output_voltage_volts'),
+        (12, 16, 'field', 'chargers.dc_output_mv'),
         (16, 18, 'field', 'chargers.dc_current_a'),
         (18, 20, 'field', 'chargers.max_charge_current_a'),
-        (20, 24, 'field', 'chargers.max_charge_voltage_volts'),
+        (20, 24, 'field', 'chargers.max_charge_voltage_mv'),
         (24, 25, 'field', 'chargers.cmd_in_a'),
         (25, 26, 'field', 'chargers.charger_variant'),
         (26, 27, 'field', 'chargers.ac_volts_v'),
@@ -5199,7 +5199,7 @@ class Gen2:
         (32, 34, 'field', 'chargers.version'),
         (34, 38, 'field', 'chargers.serial_number'),
         (38, 40, 'field', 'chargers.status_code'),
-        (40, 44, 'field', 'chargers.setpoint_voltage_volts'),
+        (40, 44, 'field', 'chargers.setpt_voltage_mv'),
         (44, 46, 'field', 'chargers.setpt_current_a'),
         (46, 48, 'field', 'chargers.setpt_ac_input_a'),
         (48, 49, 'field', 'chargers.en_flag'),
