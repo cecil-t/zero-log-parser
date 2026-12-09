@@ -400,17 +400,45 @@ EVENT_LOG_LEVEL_RULES = tuple((rule, re.compile(pattern), level) for rule, patte
 ))
 
 
-# TXT writer units for keys the name-based unit rules in
-# emit_zero_compatible_decoding() get wrong ('ma' read out of "max", a flag
-# whose name contains "current"). Checked before those rules.
-TXT_UNIT_BY_KEY = {
-    'max_current_amps': 'A',            # Batt Dischg Cur Limited
-    'max_pack_temp_celsius': '\u00b0C',   # Batt Dischg Cur Limited
-    'is_current_limited': '',           # Batt Dischg Cur Limited, a flag
-    'nominal_capacity_mah': 'mAh',      # BMS SOC Data
-    'adj_pack_cap_mah': 'mAh',          # Gen3 BMS Cell Telemetry
-    'est_pack_cap_mah': 'mAh',          # Gen3 BMS Cell Telemetry
+# TXT writer units, by the last "_"-separated part of a structured_data key
+# ("max_chg_amps" ends in "amps"). Only a whole ending counts: letters inside
+# a word ("max", "temp") give no unit.
+TXT_UNIT_BY_KEY_ENDING = {
+    'percent': '%', 'pct': '%',
+    'celsius': '\u00b0C', 'c': '\u00b0C',
+    'amps': 'A', 'a': 'A', 'ma': 'mA',
+    'millivolts': 'mV', 'mv': 'mV', 'volts': 'V', 'v': 'V',
+    'mah': 'mAh',
+    'kmh': 'km/h', 'km': 'km',
 }
+
+# TXT writer units for keys whose ending does not give the right one. Checked
+# before the endings.
+TXT_UNIT_BY_KEY = {
+    'voltage_max': 'mV',                # legacy SOC, mV (voltage_max_volts is V)
+    'voltage_min_1': 'mV',
+    'voltage_min_2': 'mV',
+    'soc_percent_1': '%',
+    'soc_percent_2': '%',
+    'soc_percent_3': '%',
+    'limit_percentage': '%',            # Batt Dischg Cur Limited
+    'voltage_ac': 'V',                  # charger AC voltage
+    'value_a': '',                      # Queue Full, a count, not amps
+    'balance_or_current': '',           # legacy SOC, a balance count or a current
+}
+
+
+def txt_unit(key: str, value) -> str:
+    """Unit the TXT writer prints after a structured_data value: from
+    TXT_UNIT_BY_KEY, else from the key's last "_"-separated part. A flag
+    (bool) has none."""
+    if isinstance(value, bool):
+        return ''
+    if key in TXT_UNIT_BY_KEY:
+        return TXT_UNIT_BY_KEY[key]
+    head, sep, ending = key.lower().rpartition('_')
+    return TXT_UNIT_BY_KEY_ENDING.get(ending, '') if sep and head else ''
+
 
 # Text output: a fixed number of decimals for a key of one event, with its unit
 # ((event, key) -> (format spec, unit)). The JSON keeps the full value.
@@ -9572,35 +9600,7 @@ class LogData(object):
                     return '[' + '; '.join(format_structured_data(v) for v in value) + ']'
                 if isinstance(value, str):
                     return value
-                # Every check below is an unchanged substring match from the
-                # original version of this function, preserved as-is,
-                # including its pre-existing false-positive matches (e.g.
-                # 'max_current_amps' or 'voltage_max' read 'ma' out of "max"
-                # and render as milliamps on production today; not this
-                # task's bug to fix, left alone so this change touches
-                # nothing it wasn't asked to). The one exception is the
-                # literal key 'marker', a new field introduced by the FST
-                # decoders (Gen2.fst_entry_prefix) that the same 'ma'
-                # substring would otherwise also catch. Likewise 'temp_flags'
-                # (0x51-0x53), a bit field whose 'temp' would otherwise get a
-                # temperature unit.
-                key_lower = key.lower()
-                if key in TXT_UNIT_BY_KEY:
-                    return f"{value}{TXT_UNIT_BY_KEY[key]}"
-                if 'percent' in key_lower:
-                    return f"{value}%"
-                elif key != 'marker' and 'ma' in key_lower:  # Check mA before amps to avoid conflict
-                    return f"{value}mA"
-                elif 'amps' in key_lower or 'current' in key_lower:
-                    return f"{value}A"
-                elif 'mv' in key_lower:
-                    return f"{value}mV"
-                elif 'volts' in key_lower or 'voltage' in key_lower:
-                    return f"{value}V"
-                elif key != 'temp_flags' and ('celsius' in key_lower or 'temp' in key_lower):
-                    return f"{value}°C"
-                else:
-                    return str(value)
+                return f"{value}{txt_unit(key, value)}"
 
             def format_structured_data(structured_data, event=None):
                 """Format structured data as readable key-value pairs. A

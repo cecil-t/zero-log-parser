@@ -1,7 +1,7 @@
 """BMS "SOC:" debug text: the fourth value is the nominal capacity in mAh, not a pack voltage. Invented values."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from zero_log_parser import Gen2, TXT_UNIT_BY_KEY
+from zero_log_parser import Gen2, txt_unit
 
 
 def test_compact_format():
@@ -22,4 +22,4 @@ def test_extended_format():
 
 
 def test_txt_unit():
-    assert TXT_UNIT_BY_KEY['nominal_capacity_mah'] == 'mAh'
+    assert txt_unit('nominal_capacity_mah', 40000) == 'mAh'

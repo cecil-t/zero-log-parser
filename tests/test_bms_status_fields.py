@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from zero_log_parser import Gen2, TXT_UNIT_BY_KEY
+from zero_log_parser import Gen2, txt_unit
 
 SHIFT = {0x4b: 0, 0x4c: 4, 0x4d: 8}
 VARIANTS = [(0x4b, 43), (0x4b, 45), (0x4c, 61), (0x4c, 63), (0x4d, 69), (0x4d, 71)]
@@ -132,7 +132,7 @@ def test_adj_and_est_pack_capacity_on_0x4d():
     assert {k for k, v in Gen2.BMS_CAPACITY_OFFSETS.items() if len(v) == 2} == {(0x4d, 69), (0x4d, 71)}
     sd = _decode(0x4b, _payload(0x4b, 45))['structured_data']
     assert 'adj_pack_cap_mah' not in sd
-    assert TXT_UNIT_BY_KEY['adj_pack_cap_mah'] == TXT_UNIT_BY_KEY['est_pack_cap_mah'] == 'mAh'
+    assert txt_unit('adj_pack_cap_mah', 140344) == txt_unit('est_pack_cap_mah', 140283) == 'mAh'
 
 
 def test_pack_capacity_over_the_bound_is_withheld():
