@@ -4568,6 +4568,43 @@ class Gen2:
         return {name for name, (a, n) in cls.CELL_RULE_FIELD_BYTES.items()
                 if bytes(message[base + a:base + a + n]) != bytes(modified[base + a:base + a + n])}
 
+    @classmethod
+    def _capacity_bytes_changed(cls, found, message_type, message, modified):
+        """Into found ({capacity key: set of damaged byte positions 0-3}):
+        the bytes of each pack capacity that differ between message and
+        modified (all four when the lengths differ)."""
+        offsets = cls.BMS_CAPACITY_OFFSETS.get((message_type, len(message)))
+        if not offsets:
+            return
+        for name, at in zip(('adj_pack_cap_mah', 'est_pack_cap_mah'), offsets):
+            if len(message) != len(modified):
+                found.setdefault(name, set()).update(range(4))
+                continue
+            changed = {i for i in range(4) if message[at + i] != modified[at + i]}
+            if changed:
+                found.setdefault(name, set()).update(changed)
+
+    @classmethod
+    def _restore_capacity_readings(cls, structured_data, message_type, message, damaged, withheld):
+        """A pack capacity whose page-marker damage is its fourth byte only
+        (damaged: from _capacity_bytes_changed) is shown from its three
+        intact bytes: a capacity a pack can have (BMS_CAPACITY_MAX_MAH, below
+        2**24) has a fourth byte of 0, so the lost byte holds nothing a
+        reading needs. It is taken out of withheld (the set of field names
+        about to be withheld); a value over the bound stays withheld.
+        Mutates both."""
+        offsets = cls.BMS_CAPACITY_OFFSETS.get((message_type, len(message)))
+        if not offsets:
+            return
+        already = set(structured_data.get('corrupted_fields') or ())
+        for name, at in zip(('adj_pack_cap_mah', 'est_pack_cap_mah'), offsets):
+            if damaged.get(name) != {3} or name not in structured_data or name in already:
+                continue
+            value = BinaryTools.le_fit(message, at, 3)
+            if value is not None and value <= cls.BMS_CAPACITY_MAX_MAH:
+                structured_data[name] = value
+                withheld.discard(name)
+
     CELL_RULE_INPUTS = frozenset(['voltage_low_cell_volts', 'voltage_unloaded_cell_volts', 'voltage_high_cell_volts',
                                   'state_of_charge_percent', 'pack_voltage_volts'])
 
@@ -7024,6 +7061,7 @@ class Gen2:
 
         contaminated = set()
         rule_damaged = set()
+        capacity_damaged = {}
         try:
             original_message = bytes(BinaryTools.unescape_block(bytearray(raw_escaped))[0x05:])
         except Exception:
@@ -7061,9 +7099,12 @@ class Gen2:
                     contaminated.add(path)
             if original_message is not None and message_type in cls.BMS_CELL_TELEMETRY_TIERS:
                 rule_damaged |= cls._cell_rule_fields_changed(message_type, original_message, modified_unescaped[0x05:])
+                cls._capacity_bytes_changed(capacity_damaged, message_type, original_message, modified_unescaped[0x05:])
 
         if rule_damaged:
             cls._restore_cell_rule_readings(structured_data, message_type, original_message, rule_damaged, contaminated)
+        if capacity_damaged:
+            cls._restore_capacity_readings(structured_data, message_type, original_message, capacity_damaged, contaminated)
         if contaminated:
             for path in contaminated:
                 cls._set_structured_field(structured_data, path, None)

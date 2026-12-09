@@ -169,11 +169,18 @@ def test_0x4c_capacity_under_a_page_marker_is_withheld():
     assert 'adj_pack_cap_mah' in sd['corrupted_fields'] and sd['adj_pack_cap_mah'] is None
 
 
-def test_0x4c_capacity_with_a_page_marker_over_its_fourth_byte_is_withheld():
+def test_0x4c_capacity_with_a_page_marker_over_its_fourth_byte_only_is_shown():
     payload = _payload(0x4c, 63)
     payload[56:60] = (141_002).to_bytes(4, 'little')
-    assert _decode_paged(0x4c, payload)['structured_data']['adj_pack_cap_mah'] == 141_002
+    payload[59:63] = MARK                                  # bytes 59-62: the capacity's fourth byte and what follows
+    sd = _decode_paged(0x4c, payload)['structured_data']
+    assert sd['adj_pack_cap_mah'] == 141_002 and 'adj_pack_cap_mah' not in (sd.get('corrupted_fields') or ())
+    payload[56:60] = (16_777_000).to_bytes(4, 'little')    # three intact bytes over the bound stay withheld
     payload[59:63] = MARK
+    sd = _decode_paged(0x4c, payload)['structured_data']
+    assert sd['adj_pack_cap_mah'] is None
+    payload[56:60] = (141_002).to_bytes(4, 'little')       # a marker over a low byte withholds it
+    payload[58:62] = MARK
     sd = _decode_paged(0x4c, payload)['structured_data']
     assert 'adj_pack_cap_mah' in sd['corrupted_fields'] and sd['adj_pack_cap_mah'] is None
 
