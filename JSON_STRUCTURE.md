@@ -349,7 +349,7 @@ The parser automatically detects and structures various telemetry data types. Be
 
 - `charge_target_pct`: the owner's charge target in force; null when the record says no limit (127). The bike does not always stop there: some charges continue past it
 - `charge_current_a`: total charge current; logged in mA up to MBB firmware rev 15. Null when the firmware revision the entry was written under is not known
-- Schedule windows: the charge schedule in 30-minute slots, given in minutes (start from midnight, and duration). Window A holds the charger in WAIT, window B is when charging starts. They are logged with scheduling off too. Null for entries written under firmware before rev 13, where these bytes are not schedule values
+- Schedule windows: the charge schedule in 30-minute slots, given in minutes (start from midnight, and duration). The times are after the bike's time-offset setting, as the datasheet says. Window A holds the charger in WAIT, window B is when charging starts. They are logged with scheduling off too. Null for entries written under firmware before rev 13, where these bytes are not schedule values
 - `charging_target_mv`: the charge voltage target, mV (the datasheet's name and unit)
 - `hard_charge_target_mv`: the hard charge target, mV; null when 0 (disabled)
 - Two fields of the record are not decoded and stay in `raw_hex`: payload bytes 10-11 (the EVSE pilot current per the datasheet, not established) and 13-14 (the charger output current per the datasheet; it reads about half the charge current in most entries, so what it measures is not established)
