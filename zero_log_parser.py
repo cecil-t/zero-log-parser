@@ -4246,7 +4246,10 @@ class Gen2:
 
     # The datasheet's pack_io_control_flags bit names, per firmware: the BMU
     # (fw_part 75-08274 and 75-08384, every revision) and the MY19 BMS
-    # (75-08156, revisions 16 to 26). Other firmware is not mapped.
+    # (75-08156): revisions 16 to 26 and 28 use the full map; revisions 1 to
+    # 15 name bits 0-25 the same way and leave bits 26 and 27 unnamed (the
+    # datasheet: bit 26 always set, bit 27 clear, meanings not mapped).
+    # Revision 0 (not a revision) and 27 (not seen) are not mapped.
     PACK_IO_CONTROL_BITS_BMU = (
         'Cell measurements requested', 'Cell measurements applied', 'Read UV/OV thresholds (one-shot)',
         'Threshold read sent', 'Pack ADC measurements requested', 'Pack ADC measurements applied',
@@ -4268,7 +4271,9 @@ class Gen2:
     )
     PACK_IO_CONTROL_BMU_PARTS = ('75-08274', '75-08384')
     PACK_IO_CONTROL_MY19_PART = '75-08156'
-    PACK_IO_CONTROL_MY19_REVS = (16, 26)
+    PACK_IO_CONTROL_MY19_REVS = tuple(range(16, 27)) + (28,)
+    PACK_IO_CONTROL_MY19_EARLY_REVS = tuple(range(1, 16))
+    PACK_IO_CONTROL_MY19_EARLY_BITS = 26
 
     @classmethod
     def pack_io_control_bit_names(cls, firmware_part, firmware_rev):
@@ -4278,9 +4283,12 @@ class Gen2:
         part = (firmware_part or '').strip()
         if part in cls.PACK_IO_CONTROL_BMU_PARTS:
             return cls.PACK_IO_CONTROL_BITS_BMU
-        lo, hi = cls.PACK_IO_CONTROL_MY19_REVS
-        if part == cls.PACK_IO_CONTROL_MY19_PART and isinstance(firmware_rev, int) and lo <= firmware_rev <= hi:
+        if part != cls.PACK_IO_CONTROL_MY19_PART or not isinstance(firmware_rev, int):
+            return None
+        if firmware_rev in cls.PACK_IO_CONTROL_MY19_REVS:
             return cls.PACK_IO_CONTROL_BITS_MY19
+        if firmware_rev in cls.PACK_IO_CONTROL_MY19_EARLY_REVS:
+            return cls.PACK_IO_CONTROL_BITS_MY19[:cls.PACK_IO_CONTROL_MY19_EARLY_BITS]
         return None
 
     @classmethod

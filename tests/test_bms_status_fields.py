@@ -98,7 +98,13 @@ def test_pack_io_control_flags_named_by_the_header_firmware():
                                                 'Current sensors zero-offset calibrated, Cell monitor configured')
     assert run(0, '75-08274', 10) == 'none'
     assert run(0x80000000, '75-08274', 10) == 'bit 31'
-    for part, rev in (('75-08156', 15), ('75-08156', 28), (None, None), ('75-08156', 'Unknown')):
+    assert run(0x0e0403d8, '75-08156', 28) == run(0x0e0403d8, '75-08156', 16)
+    early = run(0x060403d8, '75-08156', 15)
+    assert early == run(0x060403d8, '75-08156', 8)
+    assert early.startswith('Measurement supply on, Measurement supply settled, ')
+    assert early.endswith('Pack manager running, Second stage settled >= 2 s, bit 26')
+    assert run(0x0e0403d8, '75-08156', 11).endswith('Second stage settled >= 2 s, bit 26, bit 27')
+    for part, rev in (('75-08156', 0), ('75-08156', 27), (None, None), ('75-08156', 'Unknown')):
         assert run(0x0e0403d8, part, rev) is None
     assert run(None, '75-08274', 10) is None
 
