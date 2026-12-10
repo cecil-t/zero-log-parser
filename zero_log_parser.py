@@ -2300,9 +2300,11 @@ class Gen2:
         'SIGNIFICANT_PWR_LIMIT',
         'THROTTLE_MAP',
     ])
+    # The states "Entering ZERO_BMS_STATE_..." text can name: the datasheet's
+    # bms_state names (Gen2.BMS_STATE_NAMES).
     GEN3_BMS_STATES = frozenset([
-        'IDLE', 'STANDBY', 'HIBERNATE', 'UNLOCK', 'OPERATIONAL', 'PRECHARGE',
-        'PRECHARGE_COMPLETE', 'FAULT',
+        'STARTUP', 'IDLE', 'HIBERNATE', 'STANDBY', 'UNLOCK', 'PRECHARGE',
+        'PRECHARGE_COMPLETE', 'OPERATIONAL', 'FAULT', 'IDLE_TIMEOUT',
     ])
     GEN3_STORAGE_MODE_SECONDS = 31536000
     # Numbers a Gen3 text field holds as an unset marker: 0x7fffffff, 0xffffffff.
@@ -4222,6 +4224,11 @@ class Gen2:
     # reads 100 at a full charge. A value over 100 is not a reading.
     BMS_SOC_MEAS_DISCH_OFFSETS = {(0x4c, 61): 49, (0x4c, 63): 51, (0x4d, 69): 53, (0x4d, 71): 55}
 
+    # bms_state values, the datasheet's names (the same names the bike's own
+    # "Entering ZERO_BMS_STATE_..." text uses).
+    BMS_STATE_NAMES = ('STARTUP', 'IDLE', 'HIBERNATE', 'STANDBY', 'UNLOCK', 'PRECHARGE',
+                       'PRECHARGE_COMPLETE', 'OPERATIONAL', 'FAULT', 'IDLE_TIMEOUT')
+
     # bms_faults bits, the datasheet's meanings.
     BMS_FAULT_BITS = (
         (0x01, 'Logging'), (0x02, 'Precharge'), (0x04, 'Contactor'), (0x08, 'Charge'),
@@ -4366,11 +4373,15 @@ class Gen2:
         data['sensor_read_failures'] = failures
         data['pack_current_unreadable'] = None if failures is None else bool(failures & 0x20)
 
-        # payload 38: report mode. 7 is "active": bus engaged, MBB in RUN/CHRG/STOP,
-        # at or above 10 A in 62% of entries. Other values stay numeric.
-        mode = byte_at(38 + shift)
-        data['bms_report_mode'] = mode
-        data['bms_report_mode_label'] = 'active' if mode == 7 else None
+        # payload 38: the datasheet's bms_state, the BMS state machine's state
+        # (0-9, the same values on the BMU and the MY19 BMS), with its name in
+        # bms_state_label. A value above 9 is not a state (the datasheet:
+        # download damage) and is withheld.
+        state = byte_at(38 + shift)
+        if state is not None and state >= len(cls.BMS_STATE_NAMES):
+            state = None
+        data['bms_state'] = state
+        data['bms_state_label'] = None if state is None else cls.BMS_STATE_NAMES[state]
 
         # payload 25: the datasheet's temp_fuse_c, the fuse temperature (s8 C).
         data['temp_fuse_c'] = temperature_at(25 + shift)
@@ -4461,8 +4472,8 @@ class Gen2:
         if 'cell_imbalance_mv' in data:
             v = data['cell_imbalance_mv']
             conditions.append(f"Imb:{'n/a' if v is None else v}mV")
-        if data.get('bms_report_mode') is not None:
-            conditions.append(f"Mode:{data['bms_report_mode']}")
+        if data.get('bms_state_label') is not None:
+            conditions.append(f"State:{data['bms_state_label']}")
         return data, ', '.join(conditions)
 
     @classmethod
@@ -4963,7 +4974,7 @@ class Gen2:
             (26, 30, 'field', 'pack_io_control_flags'),
             (30, 31, 'field', 'bms_faults'),
             (31, 38, 'unknown', 'not understood yet (not constant in this variant)'),
-            (38, 39, 'field', 'bms_report_mode'),
+            (38, 39, 'field', 'bms_state'),
         ),
         (0x4b, 43): (
             (0, 4, 'field', 'subsecond_us'),
@@ -4982,7 +4993,7 @@ class Gen2:
             (26, 30, 'field', 'pack_io_control_flags'),
             (30, 31, 'field', 'bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 55652 of 79797 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
-            (38, 39, 'field', 'bms_report_mode'),
+            (38, 39, 'field', 'bms_state'),
             (39, 42, 'field', 'pack_voltage_volts'),
             (42, 43, 'reserved', 'constant 0x00 in all 55652 of 79797 entries that no page marker (whole, or its first 2-3 bytes at the end of the payload) or 0xff erase fill touches; every other value is such damage'),
         ),
@@ -5003,7 +5014,7 @@ class Gen2:
             (26, 30, 'field', 'pack_io_control_flags'),
             (30, 31, 'field', 'bms_faults'),
             (31, 38, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
-            (38, 39, 'field', 'bms_report_mode'),
+            (38, 39, 'field', 'bms_state'),
             (39, 42, 'field', 'pack_voltage_volts'),
             (42, 43, 'reserved', 'constant 0x00 in all 38405 marker-free accepted entries'),
             (43, 44, 'field', 'lowest_cell_index'),
@@ -5044,7 +5055,7 @@ class Gen2:
             (30, 34, 'field', 'pack_io_control_flags'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'unknown', 'not understood yet (only 5 entries seen, too few to call constant)'),
-            (42, 43, 'field', 'bms_report_mode'),
+            (42, 43, 'field', 'bms_state'),
             (43, 55, 'unknown', 'not understood yet: from here the record does not line up with the full-length record'),
         ),
         (0x4c, 61): (
@@ -5063,7 +5074,7 @@ class Gen2:
             (30, 34, 'field', 'pack_io_control_flags'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
-            (42, 43, 'field', 'bms_report_mode'),
+            (42, 43, 'field', 'bms_state'),
             (43, 46, 'field', 'pack_voltage_volts'),
             (46, 47, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (47, 48, 'field', 'min_cell_temp_c'),
@@ -5091,7 +5102,7 @@ class Gen2:
             (30, 34, 'field', 'pack_io_control_flags'),
             (34, 35, 'field', 'bms_faults'),
             (35, 42, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
-            (42, 43, 'field', 'bms_report_mode'),
+            (42, 43, 'field', 'bms_state'),
             (43, 46, 'field', 'pack_voltage_volts'),
             (46, 47, 'reserved', 'constant 0x00 in all 2638 marker-free accepted entries'),
             (47, 48, 'field', 'lowest_cell_index'),
@@ -5152,7 +5163,7 @@ class Gen2:
             (34, 38, 'field', 'pack_io_control_flags'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'unknown', 'not understood yet (not constant in this variant)'),
-            (46, 47, 'field', 'bms_report_mode'),
+            (46, 47, 'field', 'bms_state'),
             (47, 63, 'unknown', 'not understood yet: from here the record does not line up with the full-length record'),
         ),
         (0x4d, 69): (
@@ -5174,7 +5185,7 @@ class Gen2:
             (34, 38, 'field', 'pack_io_control_flags'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
-            (46, 47, 'field', 'bms_report_mode'),
+            (46, 47, 'field', 'bms_state'),
             (47, 50, 'field', 'pack_voltage_volts'),
             (50, 51, 'reserved', 'constant 0x00 in all 9334 marker-free accepted entries'),
             (51, 52, 'field', 'min_cell_temp_c'),
@@ -5206,7 +5217,7 @@ class Gen2:
             (34, 38, 'field', 'pack_io_control_flags'),
             (38, 39, 'field', 'bms_faults'),
             (39, 46, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
-            (46, 47, 'field', 'bms_report_mode'),
+            (46, 47, 'field', 'bms_state'),
             (47, 50, 'field', 'pack_voltage_volts'),
             (50, 51, 'reserved', 'constant 0x00 in all 6421 marker-free accepted entries'),
             (51, 52, 'field', 'lowest_cell_index'),

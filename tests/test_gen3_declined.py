@@ -136,7 +136,7 @@ def test_record_one_byte_long_is_realigned_and_only_the_lost_bytes_withheld():
             assert sd[name] == value, (k, name)
         assert sd['voltage_low_cell_volts'] == 3.811 and sd['voltage_high_cell_volts'] == 3.829
         assert sd['pack_voltage_volts'] == 104.567, k
-        assert sd['bms_report_mode'] == 7, k
+        assert sd['bms_state'] == 7, k
         assert sd['subsecond_us'] == 432_000 and sd['sequence'] == 17
 
 
@@ -222,7 +222,7 @@ def test_0x4b_39_decodes_with_the_43_byte_fields_and_no_pack_voltage():
     _assert_cells(sd, pack=False)
     assert 'pack_voltage_volts' not in sd             # not in the record: neither shown nor withheld
     assert 'corrupted_fields' not in sd
-    assert sd['bms_report_mode'] == 7 and sd['pack_current_unreadable'] is True
+    assert sd['bms_state'] == 7 and sd['pack_current_unreadable'] is True
     assert sd['pack_io_control_flags'] == 0x0607f3d8
     assert 'Vpack' not in entry['conditions']
     assert sd['subsecond_us'] == 432_000
@@ -249,7 +249,7 @@ def test_short_0x4d_and_0x4c_decode_the_head_and_leave_the_tail_raw():
         sd = entry['structured_data']
         assert entry['event'] == 'BMS Cell Telemetry', hex(message_type)
         _assert_cells(sd, pack=False)
-        assert sd['bms_report_mode'] == 7
+        assert sd['bms_state'] == 7
         for name in ('pack_voltage_volts', 'min_cell_temp_c', 'max_cell_temp_c',
                      'adj_pack_cap_mah', 'max_chg_amps'):
             assert name not in sd, (hex(message_type), name)

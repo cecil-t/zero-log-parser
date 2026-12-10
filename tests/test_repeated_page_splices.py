@@ -70,7 +70,7 @@ def test_entry_running_into_a_copied_page_is_withheld():
     n, sd = _run(buf, span)
     assert n == 1
     # the entry crosses at payload offset 26: the status word, flags and mode are foreign
-    assert {'pack_io_control_flags', 'bms_report_mode', 'bms_report_mode_label'} <= set(sd['corrupted_fields'])
+    assert {'pack_io_control_flags', 'bms_state', 'bms_state_label'} <= set(sd['corrupted_fields'])
     for k in sd['corrupted_fields']:
         assert sd[k] is None
     # the cell block and SOC before the boundary stay
@@ -86,7 +86,7 @@ def test_entry_whose_page_continues_is_unchanged():
         return page2
     buf, span = _buf(95, cont)
     n, sd = _run(buf, span)
-    assert n == 0 and 'corrupted_fields' not in sd and sd['bms_report_mode'] == 7
+    assert n == 0 and 'corrupted_fields' not in sd and sd['bms_state'] == 7
 
 
 def test_entry_inside_one_page_is_unchanged():

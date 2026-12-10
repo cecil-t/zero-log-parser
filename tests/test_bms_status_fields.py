@@ -49,15 +49,19 @@ def test_failure_byte_and_current_unreadable_bit_on_every_variant():
         assert sd['sensor_read_failures'] is None and sd['pack_current_unreadable'] is None
 
 
-def test_report_mode_labels_only_the_confirmed_value():
+def test_bms_state_is_named_by_the_datasheet():
+    names = ('STARTUP', 'IDLE', 'HIBERNATE', 'STANDBY', 'UNLOCK', 'PRECHARGE',
+             'PRECHARGE_COMPLETE', 'OPERATIONAL', 'FAULT', 'IDLE_TIMEOUT')
     for message_type, length in VARIANTS:
-        sd = _decode(message_type, _payload(message_type, length, p38=7))['structured_data']
-        assert sd['bms_report_mode'] == 7 and sd['bms_report_mode_label'] == 'active'
-        for raw in (1, 2, 3, 4, 5, 6):
+        for raw, name in enumerate(names):
             sd = _decode(message_type, _payload(message_type, length, p38=raw))['structured_data']
-            assert sd['bms_report_mode'] == raw and sd['bms_report_mode_label'] is None
+            assert sd['bms_state'] == raw and sd['bms_state_label'] == name
+        for raw in (10, 13, 0x80):
+            sd = _decode(message_type, _payload(message_type, length, p38=raw))['structured_data']
+            assert sd['bms_state'] is None and sd['bms_state_label'] is None
         sd = _decode(message_type, _payload(message_type, length, p38=0xf0))['structured_data']
-        assert sd['bms_report_mode'] is None
+        assert sd['bms_state'] is None
+        assert 'bms_report_mode' not in sd and 'bms_report_mode_label' not in sd
 
 
 def test_bms_temperature_byte_at_payload_25():
@@ -172,7 +176,7 @@ def test_pack_voltage_unreadable_on_0x4b_and_long_0x4d_only():
 
 def test_conditions_gain_a_status_fragment_and_cell_voltage_fields_are_unchanged():
     out = _decode(0x4d, _payload(0x4d, 71, p38=7))
-    assert 'Mode:7' in out['conditions'] and out['conditions'].startswith('SOC:')
+    assert 'State:OPERATIONAL' in out['conditions'] and out['conditions'].startswith('SOC:')
     assert 'voltage_low_cell_volts' in out['structured_data']
     assert 'raw_hex' in out['structured_data']
 
@@ -205,3 +209,7 @@ def test_current_unreadable_rule_reads_only_the_exact_byte():
         sd = _decode(message_type, _payload(message_type, length, p10=0x60, p16=0, p17=0))['structured_data']
         assert sd['pack_current_unreadable'] is True
         assert sd['voltage_unloaded_cell_volts'] == 0 and sd['state_of_charge_percent'] == 1
+
+
+def test_bms_state_names_match_the_state_text():
+    assert Gen2.GEN3_BMS_STATES == set(Gen2.BMS_STATE_NAMES)

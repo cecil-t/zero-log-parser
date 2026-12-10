@@ -631,7 +631,7 @@ Beside the cell voltages, SOC, current and pack voltage (`BMS Cell Telemetry`):
 - `pack_voltage_unreadable` (0x4B, and 0x4D at 69 and 71 bytes): bit 10 of the same word (byte 1 reads 4), "pack_voltage_mv unreadable"; null when byte 1 holds anything but 0 or 4
 - `bms_faults`, `bms_faults_active`: byte 0 of the datasheet's fault word and the names of its set bits
 - `adj_pack_cap_mah` (0x4C and 0x4D) and `est_pack_cap_mah` (0x4D): the adjusted and estimated pack capacity, mAh, four bytes as read. Null over 200,000 mAh, which no pack reaches (real values reach about 185,000 mAh): such a value is other data or fill in the capacity bytes, not a reading. A page marker over any of the low three bytes withholds the value, as for every field; over the fourth byte only, the value is read from the three intact bytes, since a capacity under the bound has a fourth byte of 0. The TXT output prints both in mAh
-- `bms_report_mode`, `bms_report_mode_label` (7 = "active"): payload byte 38 (0x4B shape). The datasheet calls this byte `num_cmu_boards`, but in the logs it changes from record to record within a file (0 to 8), so it is kept under its own name until that is settled
+- `bms_state`, `bms_state_label`: payload byte 38 (0x4B shape), the datasheet's BMS state: 0 STARTUP, 1 IDLE, 2 HIBERNATE, 3 STANDBY, 4 UNLOCK, 5 PRECHARGE, 6 PRECHARGE_COMPLETE, 7 OPERATIONAL, 8 FAULT, 9 IDLE_TIMEOUT, the same on the BMU and the MY19 BMS. `bms_state_label` is the state's name, the same name the bike's own "Entering ZERO_BMS_STATE_..." text uses. A value above 9 is not a state (the datasheet: download damage) and both are null. The text entries keep their own `bms_state` key, which holds the name (a string) where these records hold the number
 
 ### Gen3 key names and units
 
@@ -655,6 +655,8 @@ Fork-only Gen3 keys follow the names and units of the Gen3 datasheet. Renamed, r
 | `pack_fault_flags_b` | retired: the same byte as `bms_faults` | |
 | `bms_load_flag`, `bms_bus_engaged` | retired: bits of `pack_io_control_flags`, named in `pack_io_control_flags_active` | |
 | (new) | `pack_io_control_flags_active` | |
+| `bms_report_mode` | `bms_state` | none; null above 9 |
+| `bms_report_mode_label` | `bms_state_label` | the state's name for every value 0 to 9 (it was "active" for 7 and null otherwise) |
 
 The previous release renamed these, with values unchanged: `bms_reduced_reporting` to `entry_error_flags`, `bms_sleep_indicator` to `sensor_read_failures`, `bms_charge_current_limit_amps` to `max_chg_amps`, `bms_discharge_current_limit_amps` to `max_disch_amps`, `cell_temperature_coldest_c` to `min_cell_temp_c`, `cell_temperature_hottest_c` to `max_cell_temp_c`, `part_number` to `board_part`, `bms_modules_on_can` to `num_can_modules`, `contactors_closed` to `num_contactors_closed`, `snapshot_flags` to `freeze_med2_flags`, `snapshot_error_flags` to `freeze_med2_err`, `snapshot_error_flag` to `error_flags`, `charge_current_amps` to `charge_current_a`, `schedule_enabled` to `schedule_charge_enabled`, `evse_allowed_current_amps` to `evse_allowed_current_a`, and in `chargers[]`: `dc_output_current_amps` to `dc_current_a`, `max_charge_current_amps` to `max_charge_current_a`, `ac_input_current_limit_amps` to `cmd_in_a`, `ac_voltage_volts` to `ac_volts_v`, `ac_current_amps` to `ac_current_a`, `charger_temperature_c` to `temp_c`, `setpoint_current_amps` to `setpt_current_a`, `setpoint_ac_input_current_amps` to `setpt_ac_input_a`, `enabled` to `en_flag`.
 
