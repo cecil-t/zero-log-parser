@@ -3764,6 +3764,56 @@ class Gen2:
         (91, 'int32', 'reserved_zero_d'),
     )
 
+    # Gen3 BMS discharge overcurrent fault entries: (event, the datasheet's
+    # fault code). 0x4F/0x53 set and clear DIS_OVERCUR (0x0C), 0x51/0x7B set
+    # and clear SEV_DIS_OVERCUR (0x0D). 28 bytes: the shared prefix and the
+    # datasheet's 22-byte record (BMS_OVERCURRENT_FIELDS, payload offset =
+    # the datasheet's + 6).
+    BMS_OVERCURRENT_EVENTS = {
+        0x4f: 'BMS Discharge Overcurrent Fault Set',
+        0x53: 'BMS Discharge Overcurrent Fault Cleared',
+        0x51: 'BMS Severe Discharge Overcurrent Fault Set',
+        0x7b: 'BMS Severe Discharge Overcurrent Fault Cleared',
+    }
+    BMS_OVERCURRENT_LENGTH = 28
+    BMS_OVERCURRENT_FIELDS = (
+        (6, 'int16', 'pack_current_min_a'), (8, 'int16', 'pack_current_max_a'),
+        (10, 'int16', 'pack_current_avg_a'), (12, 'int16', 'cur_sensor0_mv'),
+        (14, 'int16', 'cur_sensor1_mv'), (16, 'uint16', 'max_allowed_amps'),
+        (18, 'uint16', 'oc_limit_1_a'), (20, 'uint16', 'oc_limit_2_a'),
+        (22, 'uint16', 'oc_limit_3_a'), (24, 'int16', 'trigger_cell_mv'),
+        (26, 'int8', 'min_cell_temp_c'), (27, 'int8', 'max_cell_temp_c'),
+    )
+
+    @classmethod
+    def bms_overcurrent_fault(cls, message_type, x):
+        """Gen3 BMS discharge overcurrent set and clear entries at 28 bytes
+        (BMS_OVERCURRENT_EVENTS): the shared prefix and the datasheet's
+        fields, each value as read, except fields in an erased tail
+        (_withhold_erased_tail). Any other length, or a sub-second value above
+        FST_SUBSECOND_MAX_US, falls back to the raw-hex report
+        unhandled_entry_format() gives."""
+        if len(x) != cls.BMS_OVERCURRENT_LENGTH:
+            return cls.unhandled_entry_format(message_type, x)
+        prefix = cls.fst_entry_prefix(x)
+        if prefix['subsecond_us'] > cls.FST_SUBSECOND_MAX_US:
+            return cls.unhandled_entry_format(message_type, x)
+        structured_data = dict(prefix)
+        for at, kind, name in cls.BMS_OVERCURRENT_FIELDS:
+            structured_data[name] = BinaryTools.unpack(kind, x, at)
+        cls._withhold_erased_tail(structured_data, x, cls.BMS_OVERCURRENT_FIELDS)
+        sd = structured_data
+        return {
+            'event': cls.BMS_OVERCURRENT_EVENTS[message_type],
+            # as for the Gen3 fault text: a fault set is an error, a cleared
+            # fault has ended
+            'log_level': cls.FAULT_STATE_LOG_LEVELS['cleared' if message_type in (0x53, 0x7b) else 'set'],
+            'conditions': (f"I min/max/avg: {sd['pack_current_min_a']}/{sd['pack_current_max_a']}/"
+                           f"{sd['pack_current_avg_a']} A, Allowed: {sd['max_allowed_amps']} A, "
+                           f"Cell: {sd['trigger_cell_mv']} mV"),
+            'structured_data': structured_data,
+        }
+
     # A record whose last bytes are a run of at least this many 0xFF was cut
     # short: the run is erased flash, not values.
     ERASED_TAIL_MIN = 8
@@ -6838,6 +6888,10 @@ class Gen2:
             # 0x4E in a BMS log is the BMS soc_snapshot, not the MBB's
             # firmware_updated
             parsers[0x4e] = cls.bms_soc_snapshot
+            # Discharge overcurrent set and clear entries (in MBB logs these
+            # ids are other records)
+            for message_type in cls.BMS_OVERCURRENT_EVENTS:
+                parsers[message_type] = lambda m, t=message_type: cls.bms_overcurrent_fault(t, m)
         if gen3_text and log_type != LogFile.log_type_bms:
             # FST/Gen3 MBB: 0x54 is torque info. Unknown Type is included
             # because some FST/Gen3 MBB headers carry an escape byte before
@@ -6977,7 +7031,7 @@ class Gen2:
     MARKER_REPAIR_TYPES = frozenset([0x4b, 0x4c, 0x4d])
     # Gen3 BMS record types outside the cell telemetry that the same repairs
     # apply to in a BMS log, with their valid lengths.
-    MARKER_REPAIR_OTHER_LENGTHS = {0x4e: (95,)}
+    MARKER_REPAIR_OTHER_LENGTHS = {0x4e: (95,), 0x4f: (28,), 0x51: (28,), 0x53: (28,), 0x7b: (28,)}
 
     @classmethod
     def _marker_repair_lengths(cls, message_type):

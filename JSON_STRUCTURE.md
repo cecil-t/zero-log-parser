@@ -645,6 +645,16 @@ Beside the cell voltages, SOC, current and pack voltage (`BMS Cell Telemetry`):
 
 A page marker over a field withholds it, as for every record; a marker over the prefix, or one that adds a byte, is repaired as for the 0x4B/0x4C/0x4D records. Where the record runs on into a page the file repeats, the fields after the page boundary are withheld (those bytes are the repeated page's). A record cut short, ending in 8 or more erased 0xFF bytes, has the fields in that run withheld. Other lengths stay raw.
 
+### Gen3 BMS discharge overcurrent faults (0x4F, 0x51, 0x53, 0x7B, BMS logs)
+
+**Events:** `BMS Discharge Overcurrent Fault Set` (0x4F) and `... Cleared` (0x53), the datasheet's DIS_OVERCUR (fault 0x0C); `BMS Severe Discharge Overcurrent Fault Set` (0x51) and `... Cleared` (0x7B), SEV_DIS_OVERCUR (fault 0x0D). In a Gen3 BMS log only; in MBB logs these ids are other records. The set entries are logged at ERROR and the clear entries at INFO, as for the Gen3 fault text. 28 bytes: the shared prefix and the datasheet's 22-byte record, as read:
+- `pack_current_min_a`, `pack_current_max_a`, `pack_current_avg_a`: pack current, A
+- `cur_sensor0_mv`, `cur_sensor1_mv`: the two current-sensor voltages, mV
+- `max_allowed_amps`: the maximum discharge current allowed, A; `oc_limit_1_a`, `oc_limit_2_a`, `oc_limit_3_a`: the overcurrent limits, A
+- `trigger_cell_mv`: the lowest cell, mV; `min_cell_temp_c`, `max_cell_temp_c`: cell temperatures, C
+
+The currents are shown as logged. Some set entries come in IDLE with a pack current of about 280-350 A and the minimum, maximum and average equal, which looks like a bad current reading rather than a real current; nothing in the record marks it, so it is not withheld. Page-marker damage, repeated pages and an erased tail are handled as for the 0x4E snapshot. Other lengths stay raw.
+
 ### Gen3 key names and units
 
 Fork-only Gen3 keys follow the names and units of the Gen3 datasheet. Renamed, retired and new keys:
