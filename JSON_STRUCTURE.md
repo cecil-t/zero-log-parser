@@ -633,6 +633,18 @@ Beside the cell voltages, SOC, current and pack voltage (`BMS Cell Telemetry`):
 - `adj_pack_cap_mah` (0x4C and 0x4D) and `est_pack_cap_mah` (0x4D): the adjusted and estimated pack capacity, mAh, four bytes as read. Null over 200,000 mAh, which no pack reaches (real values reach about 185,000 mAh): such a value is other data or fill in the capacity bytes, not a reading. A page marker over any of the low three bytes withholds the value, as for every field; over the fourth byte only, the value is read from the three intact bytes, since a capacity under the bound has a fourth byte of 0. The TXT output prints both in mAh
 - `bms_state`, `bms_state_label`: payload byte 38 (0x4B shape), the datasheet's BMS state: 0 STARTUP, 1 IDLE, 2 HIBERNATE, 3 STANDBY, 4 UNLOCK, 5 PRECHARGE, 6 PRECHARGE_COMPLETE, 7 OPERATIONAL, 8 FAULT, 9 IDLE_TIMEOUT, the same on the BMU and the MY19 BMS. `bms_state_label` is the state's name, the same name the bike's own "Entering ZERO_BMS_STATE_..." text uses. A value above 9 is not a state (the datasheet: download damage) and both are null. The text entries keep their own `bms_state` key, which holds the name (a string) where these records hold the number
 
+### Gen3 BMS SOC snapshot (0x4E, BMS logs)
+
+**Event:** `BMS SOC Snapshot`, logged while charging. In a Gen3 BMS log, type 0x4E is the BMS state-of-charge snapshot (in an MBB log it is the firmware update entry). 95 bytes: the shared prefix (`subsecond_us`, `sequence`, `marker`) and the datasheet's 89-byte record, every field under the datasheet's name and unit, as read:
+- currents, mA: `dis_cur_sensor0_ma`, `dis_cur_sensor1_ma`, `total_pack_dis_current_ma` (filtered)
+- cells, mV: `lowest_unloaded_cell_mv`, `lowest_cell_oc_mv` (open-circuit); `mean_pack_temp_c`, C
+- SOC, %: `soc_ocv_raw_pct`, `soc_ocv_filt_pct`, `soc_ref_pct`, `soc_blend_input_pct`, `soc_meas_vs_ideal_mah_pct`, `soc_meas_vs_ideal_mwh_pct`, `soc_est_vs_adj_mah_pct` (the reported SOC), `soc_est_vs_adj_alt_pct`
+- capacity and discharge, mAh and mWh: `adj_pack_cap_mah`, `est_pack_cap_mah`, `adj_pack_cap_mwh`, `est_pack_cap_mwh`, `meas_disch_mah`, `est_disch_mah`, `meas_disch_mwh`, `est_disch_mwh`, `ideal_pack_cap_mah`, `ideal_pack_cap_mwh`
+- `measured_cell_impedance_uohm` (0 = not yet measured), `estimated_cell_sag_mv`, `measured_cell_sag_mv`
+- `zero_a`, `zero_b`, `reserved_zero_a` to `reserved_zero_d`: the datasheet's names. The MY19 BMS (firmware rev 18) writes values in `zero_b`, `reserved_zero_a` and `reserved_zero_d` where the BMU writes 0; their meaning is not decoded
+
+A page marker over a field withholds it, as for every record; a marker over the prefix, or one that adds a byte, is repaired as for the 0x4B/0x4C/0x4D records. Where the record runs on into a page the file repeats, the fields after the page boundary are withheld (those bytes are the repeated page's). A record cut short, ending in 8 or more erased 0xFF bytes, has the fields in that run withheld. Other lengths stay raw.
+
 ### Gen3 key names and units
 
 Fork-only Gen3 keys follow the names and units of the Gen3 datasheet. Renamed, retired and new keys:

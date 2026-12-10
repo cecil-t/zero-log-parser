@@ -3740,6 +3740,71 @@ class Gen2:
     # which adds every cell voltage, is not seen in these logs.
     BMS_CELL_VOLTAGE_FAULT_EVENTS = {0x57: 'BMS Cell Overvoltage Fault Set'}
 
+    # Gen3 BMS 0x4E soc_snapshot (logged while charging): the datasheet's
+    # fields, (payload offset, struct type, name). Payload offset = the
+    # datasheet's offset + 6 (the shared prefix). 95 bytes in all.
+    BMS_SOC_SNAPSHOT_LENGTH = 95
+    BMS_SOC_SNAPSHOT_FIELDS = (
+        (6, 'int16', 'dis_cur_sensor0_ma'), (8, 'int16', 'dis_cur_sensor1_ma'),
+        (10, 'int32', 'total_pack_dis_current_ma'), (14, 'int16', 'zero_a'),
+        (16, 'int16', 'lowest_unloaded_cell_mv'), (18, 'int16', 'lowest_cell_oc_mv'),
+        (20, 'int8', 'mean_pack_temp_c'), (21, 'uint8', 'soc_ocv_raw_pct'),
+        (22, 'uint8', 'soc_ocv_filt_pct'), (23, 'uint8', 'soc_ref_pct'),
+        (24, 'uint8', 'soc_blend_input_pct'), (25, 'uint8', 'soc_meas_vs_ideal_mah_pct'),
+        (26, 'uint8', 'soc_meas_vs_ideal_mwh_pct'), (27, 'uint8', 'soc_est_vs_adj_mah_pct'),
+        (28, 'uint8', 'soc_est_vs_adj_alt_pct'), (29, 'uint32', 'adj_pack_cap_mah'),
+        (33, 'uint32', 'est_pack_cap_mah'), (37, 'uint32', 'adj_pack_cap_mwh'),
+        (41, 'uint32', 'est_pack_cap_mwh'), (45, 'uint32', 'meas_disch_mah'),
+        (49, 'uint32', 'est_disch_mah'), (53, 'uint32', 'meas_disch_mwh'),
+        (57, 'uint32', 'est_disch_mwh'), (61, 'uint32', 'ideal_pack_cap_mah'),
+        (65, 'uint32', 'ideal_pack_cap_mwh'), (69, 'int32', 'reserved_zero_a'),
+        (73, 'int32', 'reserved_zero_b'), (77, 'uint32', 'reserved_zero_c'),
+        (81, 'uint32', 'measured_cell_impedance_uohm'), (85, 'int16', 'estimated_cell_sag_mv'),
+        (87, 'int16', 'measured_cell_sag_mv'), (89, 'int16', 'zero_b'),
+        (91, 'int32', 'reserved_zero_d'),
+    )
+
+    # A record whose last bytes are a run of at least this many 0xFF was cut
+    # short: the run is erased flash, not values.
+    ERASED_TAIL_MIN = 8
+    FIELD_SIZES = {'int8': 1, 'uint8': 1, 'int16': 2, 'uint16': 2, 'int32': 4, 'uint32': 4}
+
+    @classmethod
+    def _withhold_erased_tail(cls, structured_data, x, fields):
+        """Withhold each of fields ((offset, struct type, name), ...) with a
+        byte in a trailing run of at least ERASED_TAIL_MIN 0xFF bytes."""
+        run = len(x) - len(bytes(x).rstrip(b'\xff'))
+        if run < cls.ERASED_TAIL_MIN:
+            return
+        first = len(x) - run
+        names = [name for at, kind, name in fields if at + cls.FIELD_SIZES[kind] > first]
+        cls._withhold_payload_fields(structured_data, names)
+
+    @classmethod
+    def bms_soc_snapshot(cls, x):
+        """Gen3 BMS 0x4E soc_snapshot at 95 bytes: the shared 6-byte prefix
+        and the datasheet's 89-byte record (BMS_SOC_SNAPSHOT_FIELDS), each
+        value as read, except fields in an erased tail
+        (_withhold_erased_tail). Any other length, or a sub-second value above
+        FST_SUBSECOND_MAX_US, falls back to the raw-hex report
+        unhandled_entry_format() gives."""
+        if len(x) != cls.BMS_SOC_SNAPSHOT_LENGTH:
+            return cls.unhandled_entry_format(0x4e, x)
+        prefix = cls.fst_entry_prefix(x)
+        if prefix['subsecond_us'] > cls.FST_SUBSECOND_MAX_US:
+            return cls.unhandled_entry_format(0x4e, x)
+        structured_data = dict(prefix)
+        for at, kind, name in cls.BMS_SOC_SNAPSHOT_FIELDS:
+            structured_data[name] = BinaryTools.unpack(kind, x, at)
+        cls._withhold_erased_tail(structured_data, x, cls.BMS_SOC_SNAPSHOT_FIELDS)
+        sd = structured_data
+        return {
+            'event': 'BMS SOC Snapshot',
+            'conditions': (f"SOC:{sd['soc_est_vs_adj_mah_pct']}%, OCV SOC:{sd['soc_ocv_filt_pct']}%, "
+                           f"Cap:{sd['adj_pack_cap_mah']}mAh, Temp:{sd['mean_pack_temp_c']}C"),
+            'structured_data': structured_data,
+        }
+
     @classmethod
     def bms_cell_voltage_fault(cls, message_type, x):
         """Gen3 BMS cell voltage fault set entry at 13 bytes (see
@@ -6770,6 +6835,9 @@ class Gen2:
             # file type registers these ids)
             for message_type in cls.BMS_CELL_VOLTAGE_FAULT_EVENTS:
                 parsers[message_type] = lambda m, t=message_type: cls.bms_cell_voltage_fault(t, m)
+            # 0x4E in a BMS log is the BMS soc_snapshot, not the MBB's
+            # firmware_updated
+            parsers[0x4e] = cls.bms_soc_snapshot
         if gen3_text and log_type != LogFile.log_type_bms:
             # FST/Gen3 MBB: 0x54 is torque info. Unknown Type is included
             # because some FST/Gen3 MBB headers carry an escape byte before
@@ -6907,6 +6975,16 @@ class Gen2:
     # Only the paged walker calls this, with the marker's own position in the
     # file, so a repair is made only where the marker explains the decline.
     MARKER_REPAIR_TYPES = frozenset([0x4b, 0x4c, 0x4d])
+    # Gen3 BMS record types outside the cell telemetry that the same repairs
+    # apply to in a BMS log, with their valid lengths.
+    MARKER_REPAIR_OTHER_LENGTHS = {0x4e: (95,)}
+
+    @classmethod
+    def _marker_repair_lengths(cls, message_type):
+        """The valid payload lengths of a type the marker repairs handle."""
+        if message_type in cls.BMS_CELL_TELEMETRY_TIERS:
+            return cls.BMS_CELL_TELEMETRY_TIERS[message_type][1]
+        return cls.MARKER_REPAIR_OTHER_LENGTHS.get(message_type, ())
     # The shared 6-byte prefix (fst_entry_prefix): (field, first byte, end).
     PREFIX_FIELD_BYTES = (('subsecond_us', 0, 4), ('sequence', 4, 5), ('marker', 5, 6))
 
@@ -6968,7 +7046,7 @@ class Gen2:
         marker bytes zeroed and withhold the prefix fields the marker covers.
         Returns the entry, or None when the marker does not explain the
         decline."""
-        if len(message) not in cls.BMS_CELL_TELEMETRY_TIERS[message_type][1]:
+        if len(message) not in cls._marker_repair_lengths(message_type):
             return None
         if cls.fst_entry_prefix(message)['subsecond_us'] <= cls.FST_SUBSECOND_MAX_US:
             return None
@@ -7040,7 +7118,7 @@ class Gen2:
         prefix would otherwise push it out of range). Returns the entry, or
         None when the marker does not explain the extra byte or the fields
         cannot be placed."""
-        if len(message) - 1 not in cls.BMS_CELL_TELEMETRY_TIERS[message_type][1]:
+        if len(message) - 1 not in cls._marker_repair_lengths(message_type):
             return None
         inside = next(((lo, hi, whole) for lo, hi, whole in spans
                        if max(lo, 0) < min(hi, len(message))), None)
@@ -7071,11 +7149,39 @@ class Gen2:
         touched = cls._fields_touching(entry_parser, decoded, withhold_lo, withhold_hi, baseline)
         if touched is None:
             return None
-        cls._restore_cell_rule_readings(structured_data, message_type, decoded,
-                                        cls._cell_rule_fields_in(message_type, withhold_lo, withhold_hi),
-                                        touched)
+        if message_type in cls.BMS_CELL_TELEMETRY_TIERS:
+            cls._restore_cell_rule_readings(structured_data, message_type, decoded,
+                                            cls._cell_rule_fields_in(message_type, withhold_lo, withhold_hi),
+                                            touched)
         cls._withhold_payload_fields(structured_data, touched)
         return entry
+
+    @classmethod
+    def _withhold_repeated_page_fields(cls, structured_data, entry_parser, message, buf, start, end):
+        """For an entry at buf[start:end] that crosses a page boundary where
+        the page after the boundary is a byte-for-byte copy of the page before
+        it: withhold every field with a byte at or after the boundary (those
+        bytes are the copy's, not the entry's); every field when message is
+        None (a marker-repaired record, whose bytes no longer sit at the
+        entry's offsets). Returns True when it withheld anything."""
+        size = cls.PAGE_SIZE
+        boundary = next((b for b in range((start // size + 1) * size, end, size)
+                         if b + size <= len(buf) and buf[b - size:b] == buf[b:b + size]), None)
+        if boundary is None:
+            return False
+        escaped = bytes(buf[start + 2:end])
+        rel = boundary - (start + 2)
+        lo = cls._unescaped_index_map(escaped)[rel] - 5 if 0 <= rel < len(escaped) else -5
+        baseline = dict(cls._enumerate_structured_fields(structured_data))
+        names = set(baseline) if lo <= 0 or message is None else \
+            cls._fields_touching(entry_parser, message, lo, len(message), baseline)
+        if names is None:
+            names = set(baseline)
+        names = {n for n in names if n != 'corrupted_fields' and n in baseline and baseline[n] is not None}
+        if not names:
+            return False
+        cls._withhold_payload_fields(structured_data, names | set(structured_data.get('corrupted_fields') or []))
+        return True
 
     @classmethod
     def _repair_marker_damage(cls, message_type, message, buf, start, end, entry_parser):
@@ -7741,7 +7847,8 @@ class Gen2:
             # probe below is not run on a repaired record.
             repaired = None
             if (entry_parser and entry.get('structured_data') is None
-                    and message_type in cls.MARKER_REPAIR_TYPES):
+                    and (message_type in cls.MARKER_REPAIR_TYPES
+                         or (log_type == LogFile.log_type_bms and message_type in cls.MARKER_REPAIR_OTHER_LENGTHS))):
                 repaired = cls._repair_marker_damage(
                     message_type, message, buf, start, start + length, entry_parser)
                 if repaired is not None:
@@ -7754,6 +7861,16 @@ class Gen2:
                 # contamination probe does not apply to it)
                 cls._withhold_marker_corrupted_fields(
                     entry['structured_data'], entry_parser, buf, start, start + length, message_type)
+
+            # A record of those other types that runs on into a page the file
+            # repeats: the bytes after the page boundary are the repeated
+            # page's, not the record's, so the fields there are withheld.
+            if (entry_parser and log_type == LogFile.log_type_bms
+                    and message_type in cls.MARKER_REPAIR_OTHER_LENGTHS
+                    and entry.get('structured_data') is not None):
+                cls._withhold_repeated_page_fields(
+                    entry['structured_data'], entry_parser, message if repaired is None else None,
+                    buf, start, start + length)
 
             entry['time'] = cls.timestamp_from_event(unescaped_block, timezone_offset=timezone_offset)
             entry['original_timestamp'] = BinaryTools.unpack('uint32', unescaped_block, 0x01)
