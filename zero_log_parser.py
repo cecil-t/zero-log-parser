@@ -4229,12 +4229,16 @@ class Gen2:
     BMS_STATE_NAMES = ('STARTUP', 'IDLE', 'HIBERNATE', 'STANDBY', 'UNLOCK', 'PRECHARGE',
                        'PRECHARGE_COMPLETE', 'OPERATIONAL', 'FAULT', 'IDLE_TIMEOUT')
 
-    # bms_faults bits, the datasheet's meanings.
+    # bms_faults bits, the datasheet's meanings. Bit 7 differs by firmware
+    # family: it shows as 'bit 7' when decoded and is named after the walk by
+    # the log header's BMS firmware (name_bms_fault_bit_7).
     BMS_FAULT_BITS = (
         (0x01, 'Logging'), (0x02, 'Precharge'), (0x04, 'Contactor'), (0x08, 'Charge'),
         (0x10, 'Discharge'), (0x20, 'Current sensor'), (0x40, 'Temperature sensor'),
-        (0x80, 'Temperature sensor alert'),
+        (0x80, 'bit 7'),
     )
+    BMS_FAULT_BIT_7_BMU = 'Temperature sensor alert'
+    BMS_FAULT_BIT_7_MY19 = 'Power supply'
 
     @staticmethod
     def _pack_voltage_unreadable(value):
@@ -4310,6 +4314,34 @@ class Gen2:
                 continue
             active = [names[bit] if bit < len(names) else 'bit %d' % bit for bit in range(32) if value >> bit & 1]
             structured_data['pack_io_control_flags_active'] = ', '.join(active) or 'none'
+
+    @classmethod
+    def bms_fault_names(cls, faults, bit_7_name='bit 7'):
+        """bms_faults_active for a bms_faults byte: the names of its set bits
+        joined by ', ', or 'none'."""
+        return ', '.join(bit_7_name if bit == 0x80 else name
+                         for bit, name in cls.BMS_FAULT_BITS if faults & bit) or 'none'
+
+    @classmethod
+    def name_bms_fault_bit_7(cls, collected, firmware_part):
+        """After the walk: in each 0x4B/0x4C/0x4D record whose bms_faults has
+        bit 7 set, name it as the datasheet does for the log header's BMS
+        firmware: 'Temperature sensor alert' on the BMU (75-08274,
+        75-08384), 'Power supply' on the MY19 BMS (75-08156). Other
+        firmware keeps 'bit 7'."""
+        part = (firmware_part or '').strip()
+        name = cls.BMS_FAULT_BIT_7_BMU if part in cls.PACK_IO_CONTROL_BMU_PARTS else \
+            cls.BMS_FAULT_BIT_7_MY19 if part == cls.PACK_IO_CONTROL_MY19_PART else None
+        if name is None:
+            return
+        for _ts, payload, _num in collected:
+            structured_data = payload.get('structured_data')
+            if payload.get('message_type') not in ('0x4B', '0x4C', '0x4D') or not structured_data:
+                continue
+            faults = structured_data.get('bms_faults')
+            if faults is None or structured_data.get('bms_faults_active') is None or not faults & 0x80:
+                continue
+            structured_data['bms_faults_active'] = cls.bms_fault_names(faults, name)
 
     @classmethod
     def bms_faults_unwritten(cls, message_type, raw):
@@ -4412,8 +4444,7 @@ class Gen2:
         # but zeros (withhold_unwritten_faults).
         faults = byte_at(30 + shift)
         data['bms_faults'] = faults
-        data['bms_faults_active'] = None if faults is None else \
-            (', '.join(name for bit, name in cls.BMS_FAULT_BITS if faults & bit) or 'none')
+        data['bms_faults_active'] = None if faults is None else cls.bms_fault_names(faults)
 
         if message_type == 0x4b:
             data['pack_voltage_unreadable'] = cls._pack_voltage_unreadable(byte_at(11))
@@ -8426,6 +8457,9 @@ class LogData(object):
             # every log that holds such records, whatever its detected type
             Gen2.decode_pack_io_control_flags(collected_entries, self.header_info.get('Firmware part'),
                                               self.header_info.get('Firmware rev.'))
+            # bms_faults bit 7, named by the header's BMS firmware family
+            # (Gen2.name_bms_fault_bit_7)
+            Gen2.name_bms_fault_bit_7(collected_entries, self.header_info.get('Firmware part'))
 
             # FST/Gen3 MBB telemetry: some fields depend on the firmware
             # revision each entry was written under, which needs the whole

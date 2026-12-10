@@ -40,7 +40,19 @@ def test_fault_bits_take_the_datasheet_names():
     assert sd['bms_faults'] == 0x69
     assert sd['bms_faults_active'] == 'Logging, Charge, Current sensor, Temperature sensor'
     sd = _decode(0x4c, 63, faults=0x82)
-    assert sd['bms_faults_active'] == 'Precharge, Temperature sensor alert'
+    assert sd['bms_faults_active'] == 'Precharge, bit 7'
+
+
+def test_bit_7_is_named_by_the_firmware_family():
+    def run(faults, part):
+        sd = _decode(0x4b, 43, faults=faults)
+        Gen2.name_bms_fault_bit_7([(0, {'message_type': '0x4B', 'structured_data': sd}, 1)], part)
+        return sd['bms_faults_active']
+    assert run(0x84, '75-08156') == 'Contactor, Power supply'
+    assert run(0x80, '75-08156 ') == 'Power supply'
+    assert run(0x82, '75-08274') == run(0x82, '75-08384') == 'Precharge, Temperature sensor alert'
+    assert run(0x84, None) == run(0x84, '40-08201') == 'Contactor, bit 7'
+    assert run(0x04, '75-08156') == 'Contactor'
 
 
 def test_no_fault_reads_none_and_placeholder_bytes_are_no_data():
