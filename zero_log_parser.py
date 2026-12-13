@@ -411,6 +411,14 @@ TXT_UNIT_BY_KEY_ENDING = {
     'millivolts': 'mV', 'mv': 'mV', 'volts': 'V', 'v': 'V',
     'mah': 'mAh',
     'kmh': 'km/h', 'km': 'km',
+    'seconds': 's', 'watts': 'W', 'rpm': 'rpm', 'hz': 'Hz',
+    'ohms': '\u03a9',
+}
+# Endings of two "_"-separated parts ("old_capacity_microamp_hours" ends in
+# "microamp_hours"; "amp_hours" alone gives no unit). Checked before the
+# one-part endings.
+TXT_UNIT_BY_KEY_ENDING_2 = {
+    'microamp_hours': '\u00b5Ah',
 }
 
 # TXT writer units for keys whose ending does not give the right one. Checked
@@ -426,6 +434,12 @@ TXT_UNIT_BY_KEY = {
     'voltage_ac': 'V',                  # charger AC voltage
     'value_a': '',                      # Queue Full, a count, not amps
     'balance_or_current': '',           # legacy SOC, a balance count or a current
+    # Gen3 MBB charging schedule windows, minutes ("min" alone could also
+    # mean a minimum, so these keys are named one by one)
+    'schedule_window_a_start_min': 'min',
+    'schedule_window_a_duration_min': 'min',
+    'schedule_window_b_start_min': 'min',
+    'schedule_window_b_duration_min': 'min',
 }
 
 
@@ -437,6 +451,9 @@ def txt_unit(key: str, value) -> str:
         return ''
     if key in TXT_UNIT_BY_KEY:
         return TXT_UNIT_BY_KEY[key]
+    parts = key.lower().split('_')
+    if len(parts) > 2 and '_'.join(parts[-2:]) in TXT_UNIT_BY_KEY_ENDING_2:
+        return TXT_UNIT_BY_KEY_ENDING_2['_'.join(parts[-2:])]
     head, sep, ending = key.lower().rpartition('_')
     return TXT_UNIT_BY_KEY_ENDING.get(ending, '') if sep and head else ''
 

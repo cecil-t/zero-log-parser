@@ -30,8 +30,9 @@ def test_endings():
 
 
 def test_no_unit_without_a_unit_ending():
-    for key in ('marker', 'temp_flags', 'mods_raw', 'motor_rpm', 'amp_hours', 'pack_io_control_flags',
-                'schedule_window_a_start_min', 'value_b', 'a', 'c'):
+    for key in ('marker', 'temp_flags', 'mods_raw', 'amp_hours', 'pack_io_control_flags',
+                'value_b', 'a', 'c', 'resistance_mohms', 'resistance_kohms', 'resistance_kiloohms',
+                'measured_cell_impedance_uohm', 'subsecond_us', 'cell_voltage_min', 'microamp_hours'):
         assert txt_unit(key, 7) == '', key
 
 
@@ -47,3 +48,15 @@ def test_keys_whose_ending_does_not_give_the_unit():
 def test_a_flag_has_no_unit():
     assert txt_unit('pack_current_unreadable', True) == ''
     assert txt_unit('pack_voltage_unreadable', False) == ''
+
+
+def test_seconds_minutes_watts_rpm_hz_ohms_microamp_hours():
+    cases = {
+        'hibernate_seconds': 's', 'exceeded_seconds': 's', 'fault_sets_in_seconds': 's',
+        'schedule_window_a_start_min': 'min', 'schedule_window_b_duration_min': 'min',
+        'discharge_power_limit_watts': 'W', 'motor_rpm': 'rpm', 'frequency_hz': 'Hz',
+        'resistance_ohms': '\u03a9',
+        'old_capacity_microamp_hours': '\u00b5Ah', 'capacity_change_microamp_hours': '\u00b5Ah',
+    }
+    for key, unit in cases.items():
+        assert txt_unit(key, 7) == unit, key
