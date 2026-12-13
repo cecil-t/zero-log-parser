@@ -108,6 +108,7 @@ class ProcessedLogEntry:
     uptime_s: Optional[int] = None            # Seconds since power-on, when the raw value is one
     time_source: Optional[str] = None         # "clock", "backfilled", "uptime" (None: no raw time)
     time_repair: Optional[str] = None         # "page_marker": clock value rebuilt (Gen2.marker_clock_low_bits)
+    frame_repair: Optional[str] = None        # "download_stamp": entry whose 0xb2 the download stamp wiped (Gen2.stamp_wiped_length)
     time_note: Optional[str] = None           # why an entry has no usable date (Gen2.label_time_notes)
     # Gen3 text restored from the shipped template table (see Gen2.gen3_text_message)
     text_restored: bool = False
@@ -1425,6 +1426,10 @@ class Gen2:
             invalid = payload.get('time_source') == 'invalid' and raw is not None
             if invalid and cls.SEAM_MARKER_BYTES in struct.pack('<I', raw):
                 payload['time_note'] = 'seam'
+            # An entry whose 0xb2 the download stamp wiped took no part in
+            # placing the others, so it neither joins nor breaks a run
+            if payload.get('frame_repair'):
+                continue
             # An entry read again (assign_legacy_times, _placement_raw) counts
             # in runs as it was placed, and gets no run note itself
             placed_source, raw = payload.get('_placement', (payload.get('time_source'), raw))
@@ -7041,6 +7046,45 @@ class Gen2:
         if message_type in cls.BMS_CELL_TELEMETRY_TIERS:
             return cls.BMS_CELL_TELEMETRY_TIERS[message_type][1]
         return cls.MARKER_REPAIR_OTHER_LENGTHS.get(message_type, ())
+
+    @classmethod
+    def stamp_wiped_length(cls, buf, gap_start, next_start):
+        """The length of an entry at buf[gap_start:next_start] whose 0xb2, or
+        0xb2 and length byte, the download stamp overwrote, else None.
+
+        When the main board relays a paged BMS log it writes the page marker
+        (PAGE_MARKER) at each 128-byte page start. Where that lands on an
+        entry's first bytes, the walk finds no 0xb2 there and the entry is
+        an unvisited gap after the entry before it, which ends inside the
+        marker. The entry's type byte, time and payload survive:
+          - marker ending on the 0xb2 (the previous entry ends 3 bytes into
+            the marker): the length byte survives, and the entry is taken
+            when that length ends exactly at the next 0xb2;
+          - marker ending on the length byte (2 bytes in): the type must have
+            fixed payload lengths (_marker_repair_lengths), and exactly one of
+            them must end exactly at the next 0xb2 (escape pairs counted).
+        0xb2 never occurs inside an entry (it is escaped from the type byte
+        on), so the next 0xb2 is where the next entry starts."""
+        if next_start >= len(buf) or buf[next_start] != 0xb2 or next_start - gap_start < 7:
+            return None
+        for into in (3, 2):
+            marker_at = gap_start - into
+            if marker_at <= 0 or marker_at % cls.PAGE_SIZE \
+                    or bytes(buf[marker_at:marker_at + 4]) != cls.PAGE_MARKER:
+                continue
+            if into == 3:
+                return buf[gap_start + 1] if gap_start + buf[gap_start + 1] == next_start else None
+            ends = []
+            for payload_length in cls._marker_repair_lengths(buf[gap_start + 2]):
+                # escaped end of the type byte, 4 time bytes and the payload
+                i, count, want = gap_start + 2, 0, 5 + payload_length
+                while i < next_start and count < want:
+                    i += 2 if buf[i] == 0xfe and i + 1 < next_start else 1
+                    count += 1
+                if count == want and i == next_start:
+                    ends.append(i)
+            return next_start - gap_start if len(ends) == 1 else None
+        return None
     # The shared 6-byte prefix (fst_entry_prefix): (field, first byte, end).
     PREFIX_FIELD_BYTES = (('subsecond_us', 0, 4), ('sequence', 4, 5), ('marker', 5, 6))
 
@@ -7604,11 +7648,33 @@ class Gen2:
         the ones it keeps. The rest keep their order and are numbered again
         from 0 in that order, the same way the paged walker numbers around
         a span it skips."""
-        drop = {d['index'] for d in cls.find_duplicate_entries(buf, spans) if not d['keep']}
+        # Entries whose 0xb2 the download stamp wiped (frame_repair): the
+        # other entries are compared only with each other, as without them,
+        # and keep their numbers; a recovered entry is dropped when it repeats
+        # any earlier entry, and the ones kept are numbered after the rest.
+        recovered = {i for i, (_, payload, _) in enumerate(collected) if payload.get('frame_repair')}
+        others = [None if i in recovered else span for i, span in enumerate(spans)]
+        drop = {d['index'] for d in cls.find_duplicate_entries(buf, others) if not d['keep']}
+        if recovered:
+            drop |= {d['index'] for d in cls.find_duplicate_entries(buf, spans)
+                     if not d['keep'] and d['index'] in recovered}
         if not drop:
             return collected
         kept = [c for i, c in enumerate(collected) if i not in drop]
-        return [(ts, payload, n) for n, (ts, payload, _) in enumerate(kept)]
+        if not drop - recovered:
+            # the walk's entries keep the numbers they have
+            out = [c for c in kept if not c[1].get('frame_repair')]
+            n = 1 + max((num for _, _, num in out), default=-1)
+        else:
+            out = [(ts, payload, n) for n, (ts, payload, _) in
+                   enumerate(c for c in kept if not c[1].get('frame_repair'))]
+            n = len(out)
+        for ts, payload, _ in kept:
+            if payload.get('frame_repair'):
+                out.append((ts, payload, n))
+                n += 1
+        order = {id(c[1]): k for k, c in enumerate(kept)}
+        return sorted(out, key=lambda c: order[id(c[1])])
 
     # Some early FST/Gen3 BMS logs (131,200-byte files, BMS firmware 8-11)
     # store each 128-byte page many times in a row, and what was logged
@@ -7828,12 +7894,20 @@ class Gen2:
         collected = []
         entry_num = 0
 
-        def add(entry, span):
+        def add(entry, span, recovered=False):
             nonlocal entry_num
-            collected.append((cls._sort_timestamp_for(entry), entry, entry_num))
+            if recovered:
+                # Numbered after the walk's last entry and placed by its own
+                # time only, so every other entry keeps its number and time
+                # (the D16 rule for recovered entries; see the caller)
+                entry['frame_repair'] = 'download_stamp'
+                entry['_placement_raw'] = None
+                collected.append((cls._sort_timestamp_for(entry), entry, None))
+            else:
+                collected.append((cls._sort_timestamp_for(entry), entry, entry_num))
+                entry_num += 1
             if entry_spans is not None:
                 entry_spans.append(span)
-            entry_num += 1
 
         # Pass 2: walk the spans in byte order, emitting the recovered gap
         # entry immediately before the real entry that follows it -
@@ -7852,38 +7926,18 @@ class Gen2:
                 return marker_pos
             return None
 
-        prev_end = 0
-        for i, (start, end, length) in enumerate(spans):
-            gap = buf[prev_end:start]
-            if gap:
-                marker_pos = header_destroyed(gap)
-                if marker_pos is not None:
-                    add(cls._marker_corrupted_entry(' (header destroyed)', marker_pos + 4, gap[marker_pos + 4:]), None)
-                # else: an unexplained gap - left unvisited, exactly like
-                # the normal walk already does for any resync gap.
-            prev_end = end
-
-            # A 0xb2 followed directly by the marker is the surviving first
-            # byte of an entry whose length, type and time the marker
-            # overwrote. When the gap after it is recovered as that entry
-            # (header destroyed, above), the 0xb2 is not an entry of its own:
-            # it is skipped, and its entry number is left unused so the
-            # entries after it keep theirs.
-            if length == 0 and bytes(buf[start + 1:start + 5]) == cls.PAGE_MARKER:
-                next_start = spans[i + 1][0] if i + 1 < len(spans) else n
-                if header_destroyed(buf[end:next_start]) is not None:
-                    entry_num += 1
-                    continue
-
+        def walk_entry(start, length, recovered=False):
+            # Decode the entry at buf[start:start + length] and add it. recovered: an entry whose
+            # 0xb2 (and length byte) the download stamp wiped (stamp_wiped_length)
             try:
                 unescaped_block = BinaryTools.unescape_block(buf[start + 2:start + length])
             except Exception as e:
                 logger.warning(f'Error parsing entry at {start}: {e}')
-                continue
+                return
 
             if len(unescaped_block) >= 4 and bytes(unescaped_block[0:4]) == cls.PAGE_MARKER:
                 add(cls._marker_corrupted_entry(' (type destroyed)', 4, unescaped_block[4:]), (start, length))
-                continue
+                return
 
             message_type = cls.type_from_block(unescaped_block)
             message = unescaped_block[0x05:]
@@ -7939,7 +7993,39 @@ class Gen2:
             if not entry.get('log_level'):
                 entry['log_level'] = event_log_level(entry.get('event', ''))
             entry['message_type'] = f"0x{message_type:X}"
-            add(entry, (start, length))
+            add(entry, (start, length), recovered=recovered)
+
+        prev_end = 0
+        for i, (start, end, length) in enumerate(spans):
+            gap = buf[prev_end:start]
+            if gap:
+                marker_pos = header_destroyed(gap)
+                if marker_pos is not None:
+                    add(cls._marker_corrupted_entry(' (header destroyed)', marker_pos + 4, gap[marker_pos + 4:]), None)
+                else:
+                    # An entry whose 0xb2, or 0xb2 and length byte, the
+                    # download stamp wiped: decoded when its length is known
+                    # and it ends exactly at the next 0xb2. Any other gap is
+                    # left unvisited, exactly like the normal walk already
+                    # does for any resync gap.
+                    wiped_length = cls.stamp_wiped_length(buf, prev_end, start)
+                    if wiped_length is not None:
+                        walk_entry(prev_end, wiped_length, recovered=True)
+            prev_end = end
+
+            # A 0xb2 followed directly by the marker is the surviving first
+            # byte of an entry whose length, type and time the marker
+            # overwrote. When the gap after it is recovered as that entry
+            # (header destroyed, above), the 0xb2 is not an entry of its own:
+            # it is skipped, and its entry number is left unused so the
+            # entries after it keep theirs.
+            if length == 0 and bytes(buf[start + 1:start + 5]) == cls.PAGE_MARKER:
+                next_start = spans[i + 1][0] if i + 1 < len(spans) else n
+                if header_destroyed(buf[end:next_start]) is not None:
+                    entry_num += 1
+                    continue
+
+            walk_entry(start, length)
 
         return collected
 
@@ -8738,6 +8824,7 @@ class LogData(object):
                     uptime_s=entry_payload.get('uptime_s'),
                     time_source=entry_payload.get('time_source'),
                     time_repair=entry_payload.get('time_repair'),
+                    frame_repair=entry_payload.get('frame_repair'),
                     time_note=entry_payload.get('time_note')
                 )
                 processed_entries.append(processed_entry)
@@ -9740,6 +9827,8 @@ class LogData(object):
             json_entry['time_source'] = entry.time_source
             if entry.time_repair is not None:
                 json_entry['time_repair'] = entry.time_repair
+            if entry.frame_repair is not None:
+                json_entry['frame_repair'] = entry.frame_repair
             if entry.time_note is not None:
                 json_entry['time_note'] = entry.time_note
 
