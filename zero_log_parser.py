@@ -4399,6 +4399,69 @@ class Gen2:
     PACK_IO_CONTROL_MY19_PART = '75-08156'
     PACK_IO_CONTROL_MY19_REVS = tuple(range(16, 27)) + (28,)
     PACK_IO_CONTROL_MY19_EARLY_REVS = tuple(range(1, 16))
+
+    # Firmware package (build number, commit hash) -> revision, by BMS
+    # firmware part, from the FST/Gen3 BMS log headers that give a non-zero
+    # revision: every package seen, each with one revision per part. Some
+    # MY19 downloads read revision 0 because their header does not carry the
+    # real one; the build and commit next to it still name the package.
+    FST_BMS_PACKAGE_REVS = {
+        '75-08156': {
+            (4, 'ed2c999762'): 28, (5, '39e9c5ea1'): 26, (13, '334086185'): 26, (241, 'f5b2d53'): 8,
+            (246, 'ec308ff'): 9, (268, 'd732764'): 11, (290, 'a601fb5'): 13, (294, '1da02c1'): 14,
+            (307, 'ef400aa3'): 15, (318, '52957a8'): 16, (336, '57ad49c'): 17, (357, '7fc7d5d'): 18,
+            (374, 'cf7f043'): 19, (375, '60d3ee9'): 19, (462, '9bc4a646'): 20, (464, 'dccbf250'): 21,
+            (473, 'a9e098bb'): 22, (475, 'e6a39a3f'): 23, (794, '04b5d6f7'): 24, (825, '3b2bcb0c7'): 25,
+            (840, '2bd227f81'): 26, (841, 'aae8e417c'): 26, (867, 'c98fd076e'): 26, (869, 'f63cbdbda'): 26,
+        },
+        '75-08274': {
+            (4, 'ed2c999762'): 22, (5, '39e9c5ea1'): 17, (13, '334086185'): 18, (14, '963104440'): 19,
+            (18, '5f6129030'): 20, (638, 'fac5cd07'): 8, (674, '20784ff9'): 10, (794, '04b5d6f7'): 13,
+            (825, '3b2bcb0c7'): 14, (840, '2bd227f81'): 15, (841, 'aae8e417c'): 15, (858, '3802597a1'): 16,
+            (867, 'c98fd076e'): 16, (869, 'f63cbdbda'): 17,
+        },
+        '75-08384': {
+            (4, 'ed2c999762'): 22, (5, '39e9c5ea1'): 17, (13, '334086185'): 18, (14, '963104440'): 19,
+            (18, '5f6129030'): 20, (622, 'b534714ba'): 4, (674, '20784ff9'): 10, (825, '3b2bcb0c7'): 14,
+            (840, '2bd227f81'): 15, (841, 'aae8e417c'): 15, (858, '3802597a1'): 16, (867, 'c98fd076e'): 16,
+            (869, 'f63cbdbda'): 17,
+        },
+    }
+    # The commit hash field of the FST/Gen3 BMS header: offset and size in the
+    # un-escaped header entry, before the header's shift (fst_bms_header_shift)
+    FST_BMS_COMMIT_FIELD = (0x6c, 16)
+
+    @classmethod
+    def fst_bms_commit(cls, raw):
+        """The firmware package commit hash in an FST/Gen3 BMS file's header,
+        or None when it is not readable (no header, no firmware part anchor,
+        or not hex text ending in a NUL inside the field)."""
+        try:
+            header = cls.fst_header_entry(raw)
+        except Exception:
+            return None
+        shift = cls.fst_bms_header_shift(header) if header else None
+        if shift is None:
+            return None
+        offset, size = cls.FST_BMS_COMMIT_FIELD
+        chunk = header[offset + shift:offset + shift + size]
+        if len(chunk) < size or b'\x00' not in chunk:
+            return None
+        text = chunk.split(b'\x00')[0].decode('ascii', 'replace')
+        return text if re.fullmatch(r'[0-9a-f]{7,15}', text) else None
+
+    @classmethod
+    def bms_map_revision(cls, raw, firmware_part, firmware_rev, firmware_build):
+        """The BMS firmware revision for the maps that depend on it: the
+        header's own, except that a revision of 0 is replaced by the one its
+        firmware package (build number and commit hash) has in
+        FST_BMS_PACKAGE_REVS, when both match an entry there."""
+        if firmware_rev != 0 or not isinstance(firmware_build, int):
+            return firmware_rev
+        package = cls.FST_BMS_PACKAGE_REVS.get((firmware_part or '').strip())
+        if not package:
+            return firmware_rev
+        return package.get((firmware_build, cls.fst_bms_commit(raw)), firmware_rev)
     PACK_IO_CONTROL_MY19_EARLY_BITS = 26
 
     @classmethod
@@ -8712,10 +8775,15 @@ class LogData(object):
             # withheld (Gen2.withhold_unwritten_faults)
             Gen2.withhold_unwritten_faults(collected_entries)
             # pack_io_control_flags bits by the datasheet's names for the
-            # header's BMS firmware (Gen2.decode_pack_io_control_flags); on
-            # every log that holds such records, whatever its detected type
-            Gen2.decode_pack_io_control_flags(collected_entries, self.header_info.get('Firmware part'),
-                                              self.header_info.get('Firmware rev.'))
+            # header's BMS firmware (Gen2.decode_pack_io_control_flags), on
+            # every log that holds such records, whatever its detected type.
+            # A header revision of 0 is replaced by the one its firmware
+            # package names (Gen2.bms_map_revision); the header's own
+            # revision is shown as read.
+            Gen2.decode_pack_io_control_flags(
+                collected_entries, self.header_info.get('Firmware part'),
+                Gen2.bms_map_revision(self.log_file.raw(), self.header_info.get('Firmware part'),
+                                      self.header_info.get('Firmware rev.'), self.header_info.get('Firmware build')))
             # bms_faults bit 7, named by the header's BMS firmware family
             # (Gen2.name_bms_fault_bit_7)
             Gen2.name_bms_fault_bit_7(collected_entries, self.header_info.get('Firmware part'))
