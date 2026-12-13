@@ -174,7 +174,7 @@ Backfill window: a backfilled time must lie between the file's earliest clock ti
 
 Gen3 BMS clock values hit by the page marker: in the 128-byte page format the marker `00 f0 ff 00` can land on an entry's time bytes and overwrite their top two or three bytes, so the raw value reads `0xF000xxxx` (low 16 bits left) or `0xFFF000xx` (low 8 bits left). When the marker is in the entry's bytes at exactly that place, the clock value is rebuilt: the surviving low bits under the high bits of the nearest clock entries before and after it in log order, in the same power cycle (no uptime entry between them), taking the candidate nearest its neighbour. It is kept only when it lies between the two neighbours and within half the low-bit range (128 s or 32,768 s) of the neighbour it came from. A rebuilt entry has `time_source` `clock`, `time_repair` `"page_marker"`, and `raw_timestamp` still holds the value as read; it takes no part in placing other entries. One that cannot be rebuilt stays `invalid`.
 
-Gen3 BMS entries whose start the download stamp wiped: when the main board relays a paged BMS log, it writes the same `00 f0 ff 00` at each 128-byte page start. Where that lands on an entry's first bytes it wipes the `0xb2`, or the `0xb2` and the length byte, and the walk finds no entry there. Such an entry is read from its surviving bytes (type, time and payload) when its length is known and it ends exactly where the next entry's `0xb2` is: from its own length byte when only the `0xb2` was wiped; otherwise only for a type with fixed payload lengths (0x4B to 0x4D, and in BMS logs 0x4E, 0x4F, 0x51, 0x53 and 0x7B), exactly one of which must end there. It carries `frame_repair` `"download_stamp"`, is decoded and withheld like any other entry, takes an entry number after the log's last, and takes no part in placing other entries' times or in a `wrong_clock_run`; its own time is clock, uptime without backfill, or invalid. An entry that repeats an earlier entry is dropped as a copy; the other entries are compared only with each other, as before.
+Gen3 BMS entries whose start the download stamp wiped: when the main board relays a paged BMS log, it writes the same `00 f0 ff 00` at each 128-byte page start. Where that lands on an entry's first bytes it wipes the `0xb2`, or the `0xb2` and the length byte, and the walk finds no entry there. Such an entry is read from its surviving bytes (type, time and payload) when its length is known and it ends exactly where the next entry's `0xb2` is: from its own length byte when only the `0xb2` was wiped; otherwise only for a type with fixed payload lengths (0x4B to 0x4D, and in BMS logs 0x4E, 0x4F, 0x51, 0x53, 0x70, 0x71 and 0x7B), exactly one of which must end there. It carries `frame_repair` `"download_stamp"`, is decoded and withheld like any other entry, takes an entry number after the log's last, and takes no part in placing other entries' times or in a `wrong_clock_run`; its own time is clock, uptime without backfill, or invalid. An entry that repeats an earlier entry is dropped as a copy; the other entries are compared only with each other, as before.
 
 Newest entries come first. Entries with a real time sort by time. Entries without a time of day keep their log position: they sit just after the nearest earlier dated entry, in reverse log order; a log with no dates at all comes out in reverse log order. Text output of such a log starts with the note "This log has no dates or times of day. Times are shown as time since the bike was switched on."
 
@@ -657,6 +657,16 @@ A page marker over a field withholds it, as for every record; a marker over the 
 - `trigger_cell_mv`: the lowest cell, mV; `min_cell_temp_c`, `max_cell_temp_c`: cell temperatures, C
 
 The currents are shown as logged. Some set entries come in IDLE with a pack current of about 280-350 A and the minimum, maximum and average equal, which looks like a bad current reading rather than a real current; nothing in the record marks it, so it is not withheld. Page-marker damage, repeated pages and an erased tail are handled as for the 0x4E snapshot. Other lengths stay raw.
+
+### Gen3 BMS power supply faults (0x70, 0x71, BMS logs)
+
+**Events:** `BMS Power Supply Fault Set` (0x70) and `BMS Power Supply Fault Cleared` (0x71), the datasheet's power_supply (fault 0x08). In a Gen3 BMS log only. The set entries are logged at ERROR and the clear entries at INFO, as for the Gen3 fault text. 20 bytes: the shared prefix and the datasheet's 14-byte record, as read:
+- `supply_12v_mv`: the BMU 12 V supply, filtered, mV; `supply_12v_out_mv`: the 12 V output to the bike, filtered, mV
+- `supply_5v_good`, `supply_3v3_good`: 1 when the 5 V or 3.3 V supply is good
+- `bmu_5v_mv`, `bmu_3v3_mv`: the BMU 5 V and 3.3 V supplies, mV
+- `pack_9v_mv`: the pack-side 9 V supply, mV (0 = off); `supply_5v_mv`: the pack-side 5 V supply, filtered, mV
+
+Page-marker damage, repeated pages and an erased tail are handled as for the 0x4E snapshot. Other lengths stay raw.
 
 ### Gen3 key names and units
 

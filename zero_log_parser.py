@@ -3821,6 +3821,51 @@ class Gen2:
             'structured_data': structured_data,
         }
 
+    # Gen3 BMS power supply fault entries (the datasheet's power_supply,
+    # fault code 0x08): 0x70 sets the fault, 0x71 clears it. 20 bytes: the
+    # shared prefix and the datasheet's 14-byte record
+    # (BMS_POWER_SUPPLY_FIELDS, payload offset = the datasheet's + 6).
+    BMS_POWER_SUPPLY_EVENTS = {
+        0x70: 'BMS Power Supply Fault Set',
+        0x71: 'BMS Power Supply Fault Cleared',
+    }
+    BMS_POWER_SUPPLY_LENGTH = 20
+    BMS_POWER_SUPPLY_FIELDS = (
+        (6, 'int16', 'supply_12v_mv'), (8, 'int16', 'supply_12v_out_mv'),
+        (10, 'uint8', 'supply_5v_good'), (11, 'int16', 'bmu_5v_mv'),
+        (13, 'uint8', 'supply_3v3_good'), (14, 'int16', 'bmu_3v3_mv'),
+        (16, 'int16', 'pack_9v_mv'), (18, 'int16', 'supply_5v_mv'),
+    )
+
+    @classmethod
+    def bms_power_supply_fault(cls, message_type, x):
+        """Gen3 BMS power supply fault set and clear entries at 20 bytes
+        (BMS_POWER_SUPPLY_EVENTS): the shared prefix and the datasheet's
+        fields, each value as read, except fields in an erased tail
+        (_withhold_erased_tail). Any other length, or a sub-second value above
+        FST_SUBSECOND_MAX_US, falls back to the raw-hex report
+        unhandled_entry_format() gives."""
+        if len(x) != cls.BMS_POWER_SUPPLY_LENGTH:
+            return cls.unhandled_entry_format(message_type, x)
+        prefix = cls.fst_entry_prefix(x)
+        if prefix['subsecond_us'] > cls.FST_SUBSECOND_MAX_US:
+            return cls.unhandled_entry_format(message_type, x)
+        structured_data = dict(prefix)
+        for at, kind, name in cls.BMS_POWER_SUPPLY_FIELDS:
+            structured_data[name] = BinaryTools.unpack(kind, x, at)
+        cls._withhold_erased_tail(structured_data, x, cls.BMS_POWER_SUPPLY_FIELDS)
+        sd = structured_data
+        return {
+            'event': cls.BMS_POWER_SUPPLY_EVENTS[message_type],
+            # as for the Gen3 fault text: a fault set is an error, a cleared
+            # fault has ended
+            'log_level': cls.FAULT_STATE_LOG_LEVELS['cleared' if message_type == 0x71 else 'set'],
+            'conditions': (f"12V: {sd['supply_12v_mv']} mV, 12V out: {sd['supply_12v_out_mv']} mV, "
+                           f"BMU 5V: {sd['bmu_5v_mv']} mV, BMU 3.3V: {sd['bmu_3v3_mv']} mV, "
+                           f"Pack 9V: {sd['pack_9v_mv']} mV, Pack 5V: {sd['supply_5v_mv']} mV"),
+            'structured_data': structured_data,
+        }
+
     # A record whose last bytes are a run of at least this many 0xFF was cut
     # short: the run is erased flash, not values.
     ERASED_TAIL_MIN = 8
@@ -6962,6 +7007,9 @@ class Gen2:
             # ids are other records)
             for message_type in cls.BMS_OVERCURRENT_EVENTS:
                 parsers[message_type] = lambda m, t=message_type: cls.bms_overcurrent_fault(t, m)
+            # Power supply fault set and clear entries
+            for message_type in cls.BMS_POWER_SUPPLY_EVENTS:
+                parsers[message_type] = lambda m, t=message_type: cls.bms_power_supply_fault(t, m)
         if gen3_text and log_type != LogFile.log_type_bms:
             # FST/Gen3 MBB: 0x54 is torque info. Unknown Type is included
             # because some FST/Gen3 MBB headers carry an escape byte before
@@ -7101,7 +7149,8 @@ class Gen2:
     MARKER_REPAIR_TYPES = frozenset([0x4b, 0x4c, 0x4d])
     # Gen3 BMS record types outside the cell telemetry that the same repairs
     # apply to in a BMS log, with their valid lengths.
-    MARKER_REPAIR_OTHER_LENGTHS = {0x4e: (95,), 0x4f: (28,), 0x51: (28,), 0x53: (28,), 0x7b: (28,)}
+    MARKER_REPAIR_OTHER_LENGTHS = {0x4e: (95,), 0x4f: (28,), 0x51: (28,), 0x53: (28,), 0x7b: (28,),
+                                   0x70: (20,), 0x71: (20,)}
 
     @classmethod
     def _marker_repair_lengths(cls, message_type):
