@@ -62,7 +62,7 @@ def test_fixed_text_restored_when_one_template_matches():
     assert entry['restored_spans'] == [{'offset': 13, 'length': 4, 'text': '_BMS'}]
     assert entry['event_as_read'] == 'Entering ZERO{corrupted: 4 bytes lost}_STATE_IDLE'
     # the structured parse comes from the restored text and says so
-    assert entry['structured_data']['bms_state'] == 'IDLE' and entry['structured_data']['from_restored_text'] is True
+    assert entry['structured_data']['bms_state_label'] == 'IDLE' and entry['structured_data']['from_restored_text'] is True
     _reset()
 
 
@@ -151,7 +151,7 @@ def test_marker_over_the_start_of_the_message_can_be_restored():
 def test_gen3_text_event_from_restored_text_carries_the_flag():
     _table(bms=[('B1', [('lit', 'Entering ZERO_BMS_STATE_IDLE')])])
     data = Gen2.gen3_text_event(_gen3(b'Entering ZERO' + MARK + b'_STATE_IDLE'), 'BMS')
-    assert data['bms_state'] == 'IDLE' and data['from_restored_text'] is True
+    assert data['bms_state_label'] == 'IDLE' and data['from_restored_text'] is True
     assert 'from_restored_text' not in Gen2.gen3_text_event(_gen3('Entering ZERO_BMS_STATE_IDLE'), 'BMS')
     _reset()
 

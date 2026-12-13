@@ -2767,7 +2767,9 @@ class Gen2:
             if kind == 'state':
                 if g[0] not in cls.GEN3_BMS_STATES:
                     return None
-                return {'text': text, 'text_event': 'bms_state', 'bms_state': g[0]}
+                # the state's name, under the key the 0x4B-0x4D records use for it
+                # (bms_state is the number there)
+                return {'text': text, 'text_event': 'bms_state', 'bms_state_label': g[0]}
             if kind == 'hibernate':
                 seconds = int(g[0])
                 return {'text': text, 'text_event': 'hibernate', 'hibernate_seconds': seconds,

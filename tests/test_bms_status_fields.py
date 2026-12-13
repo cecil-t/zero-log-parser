@@ -219,3 +219,15 @@ def test_current_unreadable_rule_reads_only_the_exact_byte():
 
 def test_bms_state_names_match_the_state_text():
     assert Gen2.GEN3_BMS_STATES == set(Gen2.BMS_STATE_NAMES)
+
+
+def test_state_text_and_record_use_the_same_keys():
+    # The text event "Entering ZERO_BMS_STATE_X" carries the name under bms_state_label, as the
+    # records do; bms_state is only ever the number. Invented payload values.
+    message_type, length = VARIANTS[0]
+    for raw, name in enumerate(Gen2.BMS_STATE_NAMES):
+        text = ('Entering ZERO_BMS_STATE_' + name).encode('latin1')
+        event = Gen2.gen3_text_event(bytearray(struct.pack('<I', 250000) + bytes([0, 1]) + text + b'\x00'))
+        record = _decode(message_type, _payload(message_type, length, p38=raw))['structured_data']
+        assert event['bms_state_label'] == record['bms_state_label'] == name
+        assert 'bms_state' not in event and record['bms_state'] == raw

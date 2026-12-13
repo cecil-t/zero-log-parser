@@ -62,7 +62,7 @@ def test_fault_lines_and_unknown_codes():
 
 
 def test_bms_state_hibernate_and_precharge():
-    assert Gen2.gen3_text_event(_gen3('Entering ZERO_BMS_STATE_PRECHARGE_COMPLETE'))['bms_state'] == 'PRECHARGE_COMPLETE'
+    assert Gen2.gen3_text_event(_gen3('Entering ZERO_BMS_STATE_PRECHARGE_COMPLETE'))['bms_state_label'] == 'PRECHARGE_COMPLETE'
     assert Gen2.gen3_text_event(_gen3('Entering ZERO_BMS_STATE_IDL')) is None
     sd = Gen2.gen3_text_event(_gen3('Saving Stats, Hibernating for 31536000 sec'))
     assert sd['hibernate_seconds'] == 31536000 and sd['storage_mode'] is True
@@ -74,7 +74,7 @@ def test_bms_state_hibernate_and_precharge():
 
 def test_page_boundary_artifact_inside_a_word_is_removed_before_matching():
     sd = Gen2.gen3_text_event(_gen3(b'Entering ZERO' + ARTIFACT + b'_BMS_STATE_IDLE'))
-    assert sd['bms_state'] == 'IDLE' and sd['text'] == 'Entering ZERO_BMS_STATE_IDLE'
+    assert sd['bms_state_label'] == 'IDLE' and 'bms_state' not in sd and sd['text'] == 'Entering ZERO_BMS_STATE_IDLE'
 
 
 def test_damaged_or_other_text_is_not_parsed():
