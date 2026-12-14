@@ -86,6 +86,9 @@ def test_shape_b_entry_and_the_entry_it_hid_are_both_decoded_and_numbers_kept():
     # the entry the walk used to step over takes the number after the last
     assert e[5].event == 'CAN Link Is Down'
     assert int(e[5].original_timestamp) == T0 + 61 and e[5].time_source == 'clock'
+    # and names the entry it follows in the file; the others name none
+    assert e[5].follows_entry_number == 2
+    assert [e[n].follows_entry_number for n in (1, 2, 3, 4)] == [None] * 4
 
 
 def test_shape_b_needs_a_whole_entry_at_the_last_counted_byte():

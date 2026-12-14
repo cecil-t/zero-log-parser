@@ -148,3 +148,22 @@ def test_recovered_entry_takes_no_part_in_wrong_clock_runs():
     Gen2.label_time_notes(collected)
     notes = [p.get('time_note') for _, p, _ in collected if not p.get('frame_repair')]
     assert notes == ['wrong_clock_run'] * Gen2.WRONG_CLOCK_RUN_MIN
+
+
+def test_recovered_entry_is_marked_numbered_after_the_walk():
+    lost = _entry(0x62, _fill(30, 11), ts=T0 + 5)
+    collected = Gen2.collect_paged_bms_entries(_buffer(1, lost), LOG, entry_spans=[])
+    marked = [c[1].get('_numbered_after_walk', False) for c in collected]
+    assert marked == [False, False, True, False, False]
+
+
+def test_recovered_entries_name_the_entry_they_follow():
+    collected = [(0, {'event': 'a'}, 0), (0, {'event': 'r1', '_numbered_after_walk': True}, 3),
+                 (0, {'event': 'r2', '_numbered_after_walk': True}, 4), (0, {'event': 'b'}, 1),
+                 (0, {'event': 'c'}, 2), (0, {'event': 'r3', '_numbered_after_walk': True}, 5)]
+    Gen2.name_followed_entries(collected)
+    assert [p.get('follows_entry_number') for _, p, _ in collected] == [None, 1, 1, None, None, 3]
+    # one before every numbered entry follows none
+    first = [(0, {'event': 'r', '_numbered_after_walk': True}, 1), (0, {'event': 'a'}, 0)]
+    Gen2.name_followed_entries(first)
+    assert first[0][1]['follows_entry_number'] == 0

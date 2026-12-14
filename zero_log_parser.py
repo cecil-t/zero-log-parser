@@ -109,6 +109,7 @@ class ProcessedLogEntry:
     time_source: Optional[str] = None         # "clock", "backfilled", "uptime" (None: no raw time)
     time_repair: Optional[str] = None         # "page_marker": clock value rebuilt (Gen2.marker_clock_low_bits)
     frame_repair: Optional[str] = None        # "download_stamp": entry whose 0xb2 the download stamp wiped (Gen2.stamp_wiped_length)
+    follows_entry_number: Optional[int] = None  # recovered entry numbered after the last: the entry it follows in the file
     time_note: Optional[str] = None           # why an entry has no usable date (Gen2.label_time_notes)
     # Gen3 text restored from the shipped template table (see Gen2.gen3_text_message)
     text_restored: bool = False
@@ -7854,6 +7855,20 @@ class Gen2:
         body = bytes(buf[start + 2:end])
         return len(body) >= cls.ERASED_MIN_BYTES and body == b'\xff' * len(body)
 
+    @staticmethod
+    def name_followed_entries(collected):
+        """Set payload['follows_entry_number'] on each entry recovered and
+        numbered after the walk's last (payload '_numbered_after_walk'): the
+        entry number (1-based, as output) of the nearest earlier entry in log
+        order that is not such an entry, or 0 when there is none.
+        collected: (sort_timestamp, payload, entry_num) in log order."""
+        follows = 0
+        for _ts, payload, num in collected:
+            if payload.get('_numbered_after_walk'):
+                payload['follows_entry_number'] = follows
+            else:
+                follows = num + 1
+
     @classmethod
     def duplicate_entry_indices(cls, buf, collected, spans):
         """Indices in collected that drop_duplicate_entries drops."""
@@ -8122,6 +8137,7 @@ class Gen2:
                 # (the D16 rule for recovered entries; see the caller)
                 entry['frame_repair'] = 'download_stamp'
                 entry['_placement_raw'] = None
+                entry['_numbered_after_walk'] = True
                 collected.append((cls._sort_timestamp_for(entry), entry, None))
             else:
                 collected.append((cls._sort_timestamp_for(entry), entry, entry_num))
@@ -8858,6 +8874,7 @@ class LogData(object):
                                 # recovered one not at all (_placement_raw)
                                 short['_placement_raw'] = entry_payload.get('_placement_raw', entry_payload.get('original_timestamp'))
                                 recovered['_placement_raw'] = None
+                                recovered['_numbered_after_walk'] = True
                                 collected_entries[-1] = (sort_timestamp, short, entry_num)
                                 entry_spans[-1] = (_sync, length - 1)
                                 collected_entries.append((0, recovered, None))
@@ -9007,6 +9024,9 @@ class LogData(object):
                 if splices:
                     collected_entries = [c for c in collected_entries if id(c[1]) not in splices]
 
+            # Entries recovered and numbered after the walk's last name the entry they follow
+            Gen2.name_followed_entries(collected_entries)
+
             # Apply time filtering if specified
             if start_time or end_time:
                 collected_entries = self._filter_collected_entries(collected_entries, start_time, end_time)
@@ -9060,6 +9080,7 @@ class LogData(object):
                     time_source=entry_payload.get('time_source'),
                     time_repair=entry_payload.get('time_repair'),
                     frame_repair=entry_payload.get('frame_repair'),
+                    follows_entry_number=entry_payload.get('follows_entry_number'),
                     time_note=entry_payload.get('time_note')
                 )
                 processed_entries.append(processed_entry)
@@ -10064,6 +10085,8 @@ class LogData(object):
                 json_entry['time_repair'] = entry.time_repair
             if entry.frame_repair is not None:
                 json_entry['frame_repair'] = entry.frame_repair
+            if entry.follows_entry_number is not None:
+                json_entry['follows_entry_number'] = entry.follows_entry_number
             if entry.time_note is not None:
                 json_entry['time_note'] = entry.time_note
 
