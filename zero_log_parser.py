@@ -1019,6 +1019,23 @@ class Gen2:
     # clock times (before the earliest, after the latest). Deliberately loose:
     # a bike can sit unused and its clock can drift.
     BACKFILL_MARGIN_MONTHS = 12
+    # A forward spike (forward_spikes): 1 to FORWARD_SPIKE_MAX_ENTRIES
+    # consecutive wall-clock values, in log order, each more than
+    # FORWARD_SPIKE_MIN_S past both the value before them and the value
+    # after them, those two within FORWARD_SPIKE_NEIGHBOUR_AGREE_S of each other.
+    FORWARD_SPIKE_MIN_S = 365 * 86400
+    FORWARD_SPIKE_MAX_ENTRIES = 3
+    FORWARD_SPIKE_NEIGHBOUR_AGREE_S = 86400
+    # A spike entry whose two neighbours are at most this far apart takes the
+    # earlier neighbour's time, marked "backfilled". Backfill puts the last
+    # uptime entry of a power cycle at the time of the first clock entry, and
+    # entries at key-on are seldom more than this far apart.
+    FORWARD_SPIKE_BACKFILL_GAP_S = 60
+    # A value is no spike when at least this many other clock values of the
+    # file (none of them in a spike) lie within FORWARD_SPIKE_NEIGHBOUR_AGREE_S
+    # of it: the log was written on that date, as where the newest entries
+    # sit next to old ones in the ring buffer
+    FORWARD_SPIKE_DATE_SEEN = 20
 
     @staticmethod
     def utc_now():
@@ -1078,6 +1095,36 @@ class Gen2:
             lo = max(lo, cls.shift_months(min(clock_epochs), -cls.BACKFILL_MARGIN_MONTHS))
             hi = min(hi, cls.shift_months(max(clock_epochs), cls.BACKFILL_MARGIN_MONTHS))
         return lo, hi
+
+    @classmethod
+    def forward_spikes(cls, values):
+        """Entries in a forward spike. values: (index, raw) in log order, each
+        raw a wall-clock value (at least CLOCK_MIN). A spike is 1 to
+        FORWARD_SPIKE_MAX_ENTRIES consecutive values, each more than
+        FORWARD_SPIKE_MIN_S past both the value before the group and the
+        value after it, those two within FORWARD_SPIKE_NEIGHBOUR_AGREE_S of
+        each other. Returns {index: (index before, index after)} for every
+        entry in a spike."""
+        out = {}
+        jump = cls.FORWARD_SPIKE_MIN_S
+        j = 1
+        while j < len(values):
+            before = values[j - 1][1]
+            k = j
+            while k < len(values) and k - j <= cls.FORWARD_SPIKE_MAX_ENTRIES and values[k][1] > before + jump:
+                k += 1
+            if k == j or k - j > cls.FORWARD_SPIKE_MAX_ENTRIES or k >= len(values):
+                j += 1
+                continue
+            after = values[k][1]
+            if abs(after - before) > cls.FORWARD_SPIKE_NEIGHBOUR_AGREE_S \
+                    or not all(values[m][1] > after + jump for m in range(j, k)):
+                j += 1
+                continue
+            for m in range(j, k):
+                out[values[m][0]] = (values[j - 1][0], values[k][0])
+            j = k
+        return out
 
     @staticmethod
     def format_uptime(seconds):
@@ -1239,7 +1286,8 @@ class Gen2:
         return None
 
     @classmethod
-    def assign_legacy_times(cls, collected, timezone_offset=None, now=None, clock_floor=None, marker_clock=None):
+    def assign_legacy_times(cls, collected, timezone_offset=None, now=None, clock_floor=None, marker_clock=None,
+                            spike_skip=None):
         """
         Give every legacy (Gen2 parse_entry) entry its time, from the raw uint32.
 
@@ -1262,6 +1310,18 @@ class Gen2:
         cycles are worked out again without it. An uptime longer than the
         window itself cannot be real and is "invalid" from the start, as is a
         wall-clock value past clock_max.
+
+        A wall-clock value in a forward spike (forward_spikes, judged on the
+        wall-clock values in log order, page-marker values and the entries in
+        spike_skip left out) is "invalid" too, so it takes no part in placing
+        the others; it still counts in the backfill window. It stays as it is
+        when at least FORWARD_SPIKE_DATE_SEEN other clock values, none in a
+        spike or in spike_skip, lie within a day of it. Afterwards, one whose two neighbours in
+        that spike test are clock values at most FORWARD_SPIKE_BACKFILL_GAP_S
+        apart takes the earlier neighbour's time, marked "backfilled" (raw
+        value kept as read); it still anchors nothing.
+        spike_skip: indices in collected that take no part in the spike test
+        (entries dropped later: copies of earlier ones, page-end splices).
 
         collected: list of (sort_timestamp, payload, entry_num) in log order.
         now: the moment the future limit is measured from (default: the current time).
@@ -1313,6 +1373,24 @@ class Gen2:
             if kind[i] == 'uptime' and raw_of(i) > hi - lo:
                 kind[i] = 'invalid'
 
+        # Forward spikes (after the window, which they still count in): invalid;
+        # the ones with close neighbours are given a time after placement
+        spike_fill = {}
+        skip = set(marker_clock or {}) | set(spike_skip or ())
+        spikes = cls.forward_spikes([(i, raws[i]) for i in range(n)
+                                     if raws[i] is not None and raws[i] >= cls.CLOCK_MIN and i not in skip])
+        seen = sorted(raws[i] for i in range(n) if kind[i] == 'clock' and i not in spikes and i not in skip)
+        day = cls.FORWARD_SPIKE_NEIGHBOUR_AGREE_S
+        for i, (b, a) in spikes.items():
+            if kind[i] != 'clock' or i in own:
+                continue
+            if bisect.bisect_right(seen, raws[i] + day) - bisect.bisect_left(seen, raws[i] - day) >= cls.FORWARD_SPIKE_DATE_SEEN:
+                continue
+            kind[i] = 'invalid'
+            if abs(raws[a] - raws[b]) <= cls.FORWARD_SPIKE_BACKFILL_GAP_S:
+                spike_fill[i] = b
+        spike_fill = {i: b for i, b in spike_fill.items() if kind[b] == 'clock'}
+
         # Entries the placement rejects become invalid; then work it all out again without them
         while True:
             epoch, source, rejected = cls._place_legacy_times(collected, kind, lo, raws)
@@ -1343,6 +1421,12 @@ class Gen2:
                     epoch[i] = t
                     source[i] = 'clock'
                     repaired.add(i)
+
+        # Forward spikes with close neighbours: the earlier neighbour's time
+        for i, b in spike_fill.items():
+            if source[b] == 'clock' and epoch[b] is not None:
+                epoch[i] = epoch[b]
+                source[i] = 'backfilled'
 
         # Entries read again (_placement_raw): their own time, after the others are placed
         placed_epoch = list(epoch)
@@ -7771,6 +7855,17 @@ class Gen2:
         return len(body) >= cls.ERASED_MIN_BYTES and body == b'\xff' * len(body)
 
     @classmethod
+    def duplicate_entry_indices(cls, buf, collected, spans):
+        """Indices in collected that drop_duplicate_entries drops."""
+        recovered = {i for i, (_, payload, _) in enumerate(collected) if payload.get('frame_repair')}
+        others = [None if i in recovered else span for i, span in enumerate(spans)]
+        drop = {d['index'] for d in cls.find_duplicate_entries(buf, others) if not d['keep']}
+        if recovered:
+            drop |= {d['index'] for d in cls.find_duplicate_entries(buf, spans)
+                     if not d['keep'] and d['index'] in recovered}
+        return drop
+
+    @classmethod
     def drop_duplicate_entries(cls, buf, collected, spans):
         """collected (the walk's (sort_timestamp, entry_payload, entry_num)
         list) without the duplicates find_duplicate_entries reports, except
@@ -7782,11 +7877,7 @@ class Gen2:
         # and keep their numbers; a recovered entry is dropped when it repeats
         # any earlier entry, and the ones kept are numbered after the rest.
         recovered = {i for i, (_, payload, _) in enumerate(collected) if payload.get('frame_repair')}
-        others = [None if i in recovered else span for i, span in enumerate(spans)]
-        drop = {d['index'] for d in cls.find_duplicate_entries(buf, others) if not d['keep']}
-        if recovered:
-            drop |= {d['index'] for d in cls.find_duplicate_entries(buf, spans)
-                     if not d['keep'] and d['index'] in recovered}
+        drop = cls.duplicate_entry_indices(buf, collected, spans)
         if not drop:
             return collected
         kept = [c for i, c in enumerate(collected) if i not in drop]
@@ -8880,8 +8971,18 @@ class LogData(object):
                     low = Gen2.marker_clock_low_bits(self.entries, span, payload.get('original_timestamp'))
                     if low is not None:
                         marker_clock[k] = low
+            # Entries dropped below (copies of earlier ones, page-end splices) take no part in the spike test
+            spike_skip = None
+            if self.log_version == REV3 and Gen2.is_fst_platform_file(self.log_file.raw()) \
+                    and len(entry_spans) == len(collected_entries):
+                spike_skip = Gen2.duplicate_entry_indices(self.entries, collected_entries, entry_spans)
+                if dispatch_log_type == LogFile.log_type_bms \
+                        and not Gen2.is_paged_bms_format(self.entries) \
+                        and Gen2.is_repeated_page_layout(self.entries):
+                    spike_skip |= set(Gen2.page_end_splices(self.entries, entry_spans))
             collected_entries = Gen2.assign_legacy_times(collected_entries, self.timezone_offset,
-                                                         clock_floor=clock_floor, marker_clock=marker_clock)
+                                                         clock_floor=clock_floor, marker_clock=marker_clock,
+                                                         spike_skip=spike_skip)
             Gen2.label_time_notes(collected_entries)
 
             # FST/Gen3 only: drop entries whose bytes repeat an earlier entry
