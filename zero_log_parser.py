@@ -672,6 +672,52 @@ def display_bytes_hex(x: Union[List[int], bytearray, bytes, str]):
     return ' '.join(['0x{:02x}'.format(c) for c in byte_values])
 
 
+# TXT writer units, by the last "_"-separated part of a structured_data key
+# ("max_current_amps" ends in "amps"). Only a whole ending counts: letters
+# inside a word ("max", "temp") give no unit.
+TXT_UNIT_BY_KEY_ENDING = {
+    'percent': '%', 'percentage': '%',
+    'celsius': '\u00b0C', 'c': '\u00b0C',
+    'amps': 'A', 'ma': 'mA',
+    'millivolts': 'mV', 'mv': 'mV', 'volts': 'V',
+    'kmh': 'km/h', 'km': 'km',
+    'seconds': 's', 'watts': 'W', 'rpm': 'rpm', 'hz': 'Hz',
+    'ohms': '\u03a9',
+}
+# Endings of two "_"-separated parts ("old_capacity_microamp_hours" ends in
+# "microamp_hours"). Checked before the one-part endings.
+TXT_UNIT_BY_KEY_ENDING_2 = {
+    'microamp_hours': '\u00b5Ah',
+}
+# Keys whose ending does not give the right unit. Checked before the endings.
+TXT_UNIT_BY_KEY = {
+    'voltage_max': 'mV',            # legacy SOC data, mV (voltage_max_volts is V)
+    'voltage_min_1': 'mV',
+    'voltage_min_2': 'mV',
+    'voltage_ac': 'V',              # charger AC voltage
+    'balance_or_current': '',       # legacy SOC data, a balance count or a current
+}
+# A percentage numbered by its position ("soc_percent_2").
+TXT_NUMBERED_PERCENT_KEY = re.compile(r'_percent_\d+$')
+
+
+def txt_unit(key: str, value) -> str:
+    """Unit the TXT writer prints after a structured_data value: from
+    TXT_UNIT_BY_KEY, else % for a numbered percentage, else from the key's
+    last "_"-separated part (or last two). A flag (bool) has none."""
+    if isinstance(value, bool):
+        return ''
+    if key in TXT_UNIT_BY_KEY:
+        return TXT_UNIT_BY_KEY[key]
+    if TXT_NUMBERED_PERCENT_KEY.search(key.lower()):
+        return '%'
+    parts = key.lower().split('_')
+    if len(parts) > 2 and '_'.join(parts[-2:]) in TXT_UNIT_BY_KEY_ENDING_2:
+        return TXT_UNIT_BY_KEY_ENDING_2['_'.join(parts[-2:])]
+    head, sep, ending = key.lower().rpartition('_')
+    return TXT_UNIT_BY_KEY_ENDING.get(ending, '') if sep and head else ''
+
+
 EMPTY_CSV_VALUE = ''
 CSV_DELIMITER = ';'
 
@@ -5446,33 +5492,7 @@ class LogData(object):
                     return '[' + '; '.join(format_structured_data(v) for v in value) + ']'
                 if isinstance(value, str):
                     return value
-                # Every check below is an unchanged substring match from the
-                # original version of this function, preserved as-is,
-                # including its pre-existing false-positive matches (e.g.
-                # 'max_current_amps' or 'voltage_max' read 'ma' out of "max"
-                # and render as milliamps on production today; not this
-                # task's bug to fix, left alone so this change touches
-                # nothing it wasn't asked to). The one exception is the
-                # literal key 'marker', a new field introduced by the FST
-                # decoders (Gen2.fst_entry_prefix) that the same 'ma'
-                # substring would otherwise also catch. Likewise 'temp_flags'
-                # (0x51-0x53), a bit field whose 'temp' would otherwise get a
-                # temperature unit.
-                key_lower = key.lower()
-                if 'percent' in key_lower:
-                    return f"{value}%"
-                elif key != 'marker' and 'ma' in key_lower:  # Check mA before amps to avoid conflict
-                    return f"{value}mA"
-                elif 'amps' in key_lower or 'current' in key_lower:
-                    return f"{value}A"
-                elif 'mv' in key_lower:
-                    return f"{value}mV"
-                elif 'volts' in key_lower or 'voltage' in key_lower:
-                    return f"{value}V"
-                elif key != 'temp_flags' and ('celsius' in key_lower or 'temp' in key_lower):
-                    return f"{value}°C"
-                else:
-                    return str(value)
+                return f"{value}{txt_unit(key, value)}"
 
             def format_structured_data(structured_data):
                 """Format structured data as readable key-value pairs. A
