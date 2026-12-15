@@ -1615,6 +1615,19 @@ class Gen2:
                 or outside(temps, lim['temp']) or over(kohm, lim['kohm']) or over(cell_numbers, lim['cell_number']))
 
     @classmethod
+    def withhold_damaged_soc_data(cls, structured_data, soc_keys, cell_mv_keys, amps_keys):
+        """A "SOC:" text line whose numbers cannot be readings (a SOC over
+        110, a cell over 5.0 V or a current over 1,000 A; real lines stay
+        within 100%, 4.4 V and 530 A) is a cut or joined line: every value
+        parsed from it is withheld. The conditions keep the line's text.
+        Values that did not parse as numbers are not tested."""
+        def nums(keys):
+            return [v for v in (structured_data.get(k) for k in keys)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        if cls.row_values_damaged(socs=nums(soc_keys), cells_mv=nums(cell_mv_keys), amps=nums(amps_keys)):
+            cls.withhold_damaged_row(structured_data)
+
+    @classmethod
     def withhold_damaged_row(cls, structured_data, keep=()):
         """Withhold every value of a damaged row (null, listed in
         corrupted_fields), except the keys in keep: those that name the event
@@ -1771,6 +1784,29 @@ class Gen2:
             'PV': none_if_any_none(lambda v: v / 1000.0, BinaryTools.not_fill(fit('uint32', x, 0x0b), 0xffffffff))  # Convert to volts
         }
 
+    @classmethod
+    def bms_charge_event_damaged(cls, fields):
+        """True when a Charged To Full / Discharged To Low record holds a
+        value past the damaged-row bounds (ROW_DAMAGE_LIMITS): a cell over
+        5.0 V, a pack over 135 V, SOC over 110 or a pack temperature outside
+        -50..90 C. Real rows of these types stay within 4.6 V, 119 V, 100%
+        and -14..64 C."""
+        f = fields
+        return cls.row_values_damaged(
+            volts_mv=[None if f['PV'] is None else f['PV'] * 1000],
+            cells_mv=[None if v is None else v * 1000 for v in (f['L'], f['H'])],
+            socs=[f['SOC']], pack_temps=[f['PT']], temps=[f['BT']])
+
+    @classmethod
+    def bms_charge_event_withhold(cls, structured_data, fields):
+        """For a damaged Charged To Full / Discharged To Low record: every
+        value withheld (event_type stays), and the fields the conditions
+        text is built from emptied. Returns the fields to build it from."""
+        if not cls.bms_charge_event_damaged(fields):
+            return fields
+        cls.withhold_damaged_row(structured_data, keep=('event_type',))
+        return dict.fromkeys(fields)
+
     @staticmethod
     def bms_charge_event_conditions(fields, soc_spec):
         """Conditions text of Charged To Full / Discharged To Low."""
@@ -1800,6 +1836,7 @@ class Gen2:
         }
 
         # Generate legacy conditions string for backward compatibility
+        fields = cls.bms_charge_event_withhold(structured_data, fields)
         legacy_conditions = cls.bms_charge_event_conditions(fields, '').replace('SOC:', 'SOC: ', 1)
 
         return {
@@ -1827,6 +1864,7 @@ class Gen2:
         }
 
         # Generate legacy conditions string for backward compatibility
+        fields = cls.bms_charge_event_withhold(structured_data, fields)
         legacy_conditions = cls.bms_charge_event_conditions(fields, '3d')
 
         return {
@@ -1861,6 +1899,11 @@ class Gen2:
             'capacity_change_microamp_hours': none_if_any_none(lambda n, o: n - o, new_uah, old_uah),
             'soc_change_percent': none_if_any_none(lambda n, o: n - o, new_soc, old_soc)
         }
+        # A damaged record (the low cell over 5.0 V or a SOC over 110; real
+        # rows stay within 4.2 V and 100%): every value is withheld.
+        if cls.row_values_damaged(cells_mv=[low_cell_mv], socs=[old_soc, new_soc]):
+            cls.withhold_damaged_row(structured_data)
+            old_uah = old_soc = new_uah = new_soc = low_cell_mv = None
 
         # Generate legacy conditions string for backward compatibility
         legacy_conditions = ('old:   {old}uAH (soc:{old_soc}%), '
@@ -3014,6 +3057,10 @@ class Gen2:
                         'current_amps': round(safe_int(values[11]) / 1000.0, 3) if len(values) > 11 and isinstance(safe_int(values[11]), int) else None
                     }
 
+                    cls.withhold_damaged_soc_data(structured_data, (
+                        'soc_percent_1', 'soc_percent_2', 'soc_percent_3'),
+                        ('voltage_max', 'voltage_min_1', 'voltage_min_2'), ('current_amps',))
+
                     # Generate legacy conditions string for backward compatibility
                     legacy_conditions = message  # Keep original debug message
 
@@ -3046,6 +3093,7 @@ class Gen2:
                         'soc_percent_3': safe_int(values[6]),
                         'balance_or_current': safe_int(values[7])  # Could be balance count or current
                     }
+                    cls.withhold_damaged_soc_data(structured_data, ('soc_percent_1', 'soc_percent_2', 'soc_percent_3'), (), ())
 
                     return {
                         'event': 'SOC Data',
@@ -6495,13 +6543,17 @@ class Gen2:
         """
         if len(x) != 4:
             return cls.unhandled_entry_format(0x3d, x)
-        capacitor_volt = convert_mv_to_v(BinaryTools.unpack('uint32', x, 0x00))
+        capacitor_mv = BinaryTools.unpack('uint32', x, 0x00)
+        structured_data = {'capacitor_voltage_volts': convert_mv_to_v(capacitor_mv)}
+        # A capacitor voltage over 200 V is a damaged record (real rows stay
+        # within 124 V): the value is withheld.
+        if cls.row_values_damaged(capacitor_mv=[capacitor_mv]):
+            cls.withhold_damaged_row(structured_data)
+        capacitor_volt = structured_data['capacitor_voltage_volts']
         return {
             'event': 'Sevcon Failed To Fully Precharge',
-            'structured_data': {
-                'capacitor_voltage_volts': capacitor_volt,
-            },
-            'conditions': 'vcap: {vcap:.3f}V. Restarting Sevcon.'.format(vcap=capacitor_volt),
+            'structured_data': structured_data,
+            'conditions': 'vcap: {vcap}V. Restarting Sevcon.'.format(vcap=text_or_na(capacitor_volt, '.3f')),
             # Explicit override: determine_log_level() would otherwise read
             # 'FAILED' in the event name and call this ERROR, a side effect
             # of the renaming rather than a deliberate severity choice. Its
