@@ -91,6 +91,12 @@ def build_classic_buffer(vin, vin_offset, total_len=0x40000, magic=b"MBB\x00"):
     buf[0:len(magic)] = magic
     buf[0x26:0x2a] = b"\xa1\xa1\xa1\xa1"
     buf[vin_offset:vin_offset + 17] = vin.encode("ascii")
+    # a model code where the classic layout keeps it (REV0 0x27f; REV1 0x26c,
+    # after a lead byte at 0x26b)
+    if vin_offset == 0x240:
+        buf[0x27f:0x281] = b"SR"
+    elif vin_offset == 0x252:
+        buf[0x26b:0x26e] = b"\xaaSR"
     return bytes(buf)
 
 

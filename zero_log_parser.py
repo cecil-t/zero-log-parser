@@ -5086,8 +5086,57 @@ class LogData(object):
                     sys_info['Pack serial number'] = log.unpack_str(0x06c, count=7)
         elif self.log_file.is_unknown():
             sys_info['System info'] = 'unknown'
+        # Header text that is not a value (log text, numbers or binary from a
+        # damaged or overwritten header) reads 'Unknown', as the header
+        # fields that cannot be read do.
+        if 'Initial date' in sys_info and not self.is_build_date_text(sys_info['Initial date']):
+            sys_info['Initial date'] = 'Unknown'
+        if 'Model' in sys_info and not self.is_model_code(sys_info['Model']):
+            sys_info['Model'] = 'Unknown'
+        for key in ('BMS serial number', 'Pack serial number'):
+            if self.is_unset_serial(sys_info.get(key)):
+                sys_info[key] = 'Unknown'
         self.vin_source = self.settle_vin(sys_info, header_vin)
         return log_version, sys_info
+
+    # The initial date is the firmware's build date text, "Mmm dd yyyy
+    # hh:mm:ss" (C __DATE__ and __TIME__; the day may be space-padded).
+    BUILD_DATE_RE = re.compile(r'[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}')
+    # Model codes are upper-case letters and digits ('SR', 'FXS', 'DS11');
+    # the regional variants carry an underscore ('S_A1', 'DS_AUS').
+    MODEL_CODE_RE = re.compile(r'[A-Z0-9_]+')
+    # The firmware's own not-set value for a serial. Fields narrower than it
+    # hold its start (a pack serial field reads UNINITIA), so any prefix of
+    # at least UNSET_SERIAL_MIN_PREFIX characters is that value too.
+    UNSET_SERIAL = 'UNINITIALIZED'
+    UNSET_SERIAL_MIN_PREFIX = 6
+
+    @classmethod
+    def is_build_date_text(cls, text):
+        """True for a firmware build date as the header stores it,
+        naming a real date and time."""
+        if not isinstance(text, str) or not cls.BUILD_DATE_RE.fullmatch(text):
+            return False
+        try:
+            datetime.strptime(text, '%b %d %Y %H:%M:%S')
+        except ValueError:
+            return False
+        return True
+
+    @classmethod
+    def is_model_code(cls, value):
+        """True for a model field of upper-case letters, digits and
+        underscores only."""
+        return isinstance(value, str) and cls.MODEL_CODE_RE.fullmatch(value) is not None
+
+    @classmethod
+    def is_unset_serial(cls, value):
+        """True for the firmware's not-set serial value, or a prefix of it
+        at least UNSET_SERIAL_MIN_PREFIX characters long."""
+        if not isinstance(value, str):
+            return False
+        value = value.strip('\x00 ')
+        return len(value) >= cls.UNSET_SERIAL_MIN_PREFIX and cls.UNSET_SERIAL.startswith(value)
 
     def settle_vin(self, sys_info, header_vin):
         """Set sys_info['VIN'] by the VIN rule and return its source:
