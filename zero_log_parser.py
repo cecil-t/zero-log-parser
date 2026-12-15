@@ -3417,6 +3417,34 @@ class Gen2:
         }
 
     @classmethod
+    def bms_text_record(cls, x):
+        """Type 0x02 in a BMS log: a text line, the message itself as
+        printable ASCII with no level word and no terminator, e.g. "Pack
+        Thermistor 4 is invalid -100C" or "EEPROM Test Failed": the battery's
+        self-test and cell checks. It is read as a 0xFD text line is, so the
+        event is the message and its level comes from the same rules. A
+        trailing NUL, CR or LF is dropped. A payload that is not such text
+        (erased 0xFF bytes, empty, or bytes of another entry) stays
+        undecoded, as Unknown Type 2: the MBB's 0x02 name, High Throttle
+        Disable, does not apply in a BMS log."""
+        text = bytes(x).rstrip(b'\x00\r\n')
+        if text and all(0x20 <= c < 0x7f for c in text):
+            return cls.debug_message(text + b'\x00')
+        entry = cls.unhandled_entry_format(0x02, x)
+        entry['event'] = 'Unknown Type 2'
+        return entry
+
+    @classmethod
+    def unregistered_entry(cls, message_type, x, log_type=None):
+        """Entry for a type with no decoder in _entry_parsers() for this
+        log type: unhandled_entry_format(), except type 0x02 in a BMS log,
+        which is a text line there (bms_text_record()). The decoder table
+        for BMS logs is unchanged."""
+        if message_type == 0x02 and log_type == LogFile.log_type_bms:
+            return cls.bms_text_record(x)
+        return cls.unhandled_entry_format(message_type, x)
+
+    @classmethod
     def _entry_parsers(cls, log_type=None, rev3=False):
         """The message_type -> decoder dict parse_entry() dispatches through.
         Factored out (pure extraction, no behavior change) so
@@ -3954,7 +3982,7 @@ class Gen2:
                 if entry_parser:
                     entry = entry_parser(message)
                 else:
-                    entry = cls.unhandled_entry_format(message_type, message)
+                    entry = cls.unregistered_entry(message_type, message, log_type)
             except Exception:
                 entry = cls.unhandled_entry_format(message_type, message)
                 entry['event'] = 'Exception caught: ' + entry['event']
@@ -4028,7 +4056,7 @@ class Gen2:
             if entry_parser:
                 entry = entry_parser(message)
             else:
-                entry = cls.unhandled_entry_format(message_type, message)
+                entry = cls.unregistered_entry(message_type, message, log_type)
         except Exception as e:
             entry = cls.unhandled_entry_format(message_type, message)
             entry['event'] = 'Exception caught: ' + entry['event']
