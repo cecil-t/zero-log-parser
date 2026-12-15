@@ -6582,6 +6582,23 @@ class Gen2:
         }
 
     @classmethod
+    def bms_text_record(cls, x):
+        """Type 0x02 in a BMS log: a text line, the message itself as
+        printable ASCII (no level word, no terminator; a trailing NUL, CR or
+        LF is dropped), e.g. "Pack Thermistor 4 is invalid -100C" or "EEPROM
+        Test Failed": the battery's self-test and cell checks. The event is
+        the message, and its level comes from the same rules as other text
+        lines. A payload that is not such text (erased 0xFF, empty, or bytes
+        of another entry) stays undecoded, as Unknown Type 2: the MBB's 0x02
+        name does not apply in a BMS log."""
+        text = bytes(x).rstrip(b'\x00\r\n')
+        if text and all(0x20 <= c < 0x7f for c in text):
+            return cls._debug_text_entry(text.decode('ascii'))
+        entry = cls.unhandled_entry_format(0x02, x)
+        entry['event'] = 'Unknown Type 2'
+        return entry
+
+    @classmethod
     def mbb_bms_isolation_fault(cls, x):
         """Type 0x31: "BMS Isolation Fault        BMS: %d", 1 byte: uint8, the
         number of the battery module (BMS) that reported the fault (the
@@ -7139,13 +7156,16 @@ class Gen2:
             # byte 0. Legacy files keep debug_message() untouched.
             parsers[0xfd] = lambda m: cls.gen3_debug_message(m, log_type)
         if log_type != LogFile.log_type_bms:
-            # Classic MBB types with no BMS meaning: in BMS files these ids
-            # are only misframed bytes, so they stay unregistered there.
+            # Classic MBB types: in BMS files 0x31 and 0x3e are only
+            # misframed bytes, so they stay unregistered there, and 0x02 is
+            # the BMS text record (below).
             # Unknown Type is included because most 0x3e entries are in
             # classic MBB files whose header does not say MBB.
             parsers[0x02] = cls.high_throttle_disable
             parsers[0x31] = cls.mbb_bms_isolation_fault
             parsers[0x3e] = cls.precharge_voltage_pairs
+        if log_type == LogFile.log_type_bms:
+            parsers[0x02] = cls.bms_text_record
         if log_type == LogFile.log_type_mbb:
             parsers[0x10] = cls.mbb_throttle_enable_wire_disable
             parsers[0x11] = cls.mbb_throttle_enable_wire_reenable

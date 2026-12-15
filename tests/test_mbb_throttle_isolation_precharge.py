@@ -79,8 +79,12 @@ def test_precharge_pairs_other_lengths_stay_raw():
 def test_not_decoded_in_bms_files():
     from zero_log_parser import LogFile
     for t in (0x02, 0x31, 0x3e):
-        assert t not in Gen2._entry_parsers(LogFile.log_type_bms)
         assert t in Gen2._entry_parsers(LogFile.log_type_mbb)
         assert t in Gen2._entry_parsers(LogFile.log_type_unknown)
+    for t in (0x31, 0x3e):
+        assert t not in Gen2._entry_parsers(LogFile.log_type_bms)
+    # 0x02 in a BMS log is the BMS text record; a payload that is not text
+    # stays raw, without the MBB name
     entry = _parse(0x02, struct.pack('<H', 1425), log_type=LogFile.log_type_bms)
     assert 'structured_data' not in entry and entry['conditions'].startswith('Raw data:')
+    assert entry['event'] == 'Unknown Type 2'
