@@ -414,6 +414,8 @@ TXT_UNIT_BY_KEY_ENDING = {
     'kmh': 'km/h', 'km': 'km',
     'seconds': 's', 'watts': 'W', 'rpm': 'rpm', 'hz': 'Hz',
     'ohms': '\u03a9',
+    'percentage': '%',
+    'mwh': 'mWh', 'uohm': '\u00b5\u03a9',
 }
 # Endings of two "_"-separated parts ("old_capacity_microamp_hours" ends in
 # "microamp_hours"; "amp_hours" alone gives no unit). Checked before the
@@ -428,10 +430,6 @@ TXT_UNIT_BY_KEY = {
     'voltage_max': 'mV',                # legacy SOC, mV (voltage_max_volts is V)
     'voltage_min_1': 'mV',
     'voltage_min_2': 'mV',
-    'soc_percent_1': '%',
-    'soc_percent_2': '%',
-    'soc_percent_3': '%',
-    'limit_percentage': '%',            # Batt Dischg Cur Limited
     'voltage_ac': 'V',                  # charger AC voltage
     'value_a': '',                      # Queue Full, a count, not amps
     'balance_or_current': '',           # legacy SOC, a balance count or a current
@@ -444,14 +442,24 @@ TXT_UNIT_BY_KEY = {
 }
 
 
+# Reserved slots of a record ("zero_a", "reserved_zero_c"): not readings, so
+# no unit, whatever the letter.
+TXT_NO_UNIT_KEY = re.compile(r'^(reserved_)?zero_[a-d]$')
+# A percentage numbered by its position ("soc_percent_2").
+TXT_NUMBERED_PERCENT_KEY = re.compile(r'_percent_\d+$')
+
+
 def txt_unit(key: str, value) -> str:
-    """Unit the TXT writer prints after a structured_data value: from
-    TXT_UNIT_BY_KEY, else from the key's last "_"-separated part. A flag
-    (bool) has none."""
-    if isinstance(value, bool):
+    """Unit the TXT writer prints after a structured_data value: none for a
+    reserved slot, else from TXT_UNIT_BY_KEY, else % for a numbered
+    percentage, else from the key's last "_"-separated part. A flag (bool)
+    has none."""
+    if isinstance(value, bool) or TXT_NO_UNIT_KEY.match(key.lower()):
         return ''
     if key in TXT_UNIT_BY_KEY:
         return TXT_UNIT_BY_KEY[key]
+    if TXT_NUMBERED_PERCENT_KEY.search(key.lower()):
+        return '%'
     parts = key.lower().split('_')
     if len(parts) > 2 and '_'.join(parts[-2:]) in TXT_UNIT_BY_KEY_ENDING_2:
         return TXT_UNIT_BY_KEY_ENDING_2['_'.join(parts[-2:])]

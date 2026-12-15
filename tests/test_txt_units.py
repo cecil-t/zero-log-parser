@@ -32,7 +32,7 @@ def test_endings():
 def test_no_unit_without_a_unit_ending():
     for key in ('marker', 'temp_flags', 'mods_raw', 'amp_hours', 'pack_io_control_flags',
                 'value_b', 'a', 'c', 'resistance_mohms', 'resistance_kohms', 'resistance_kiloohms',
-                'measured_cell_impedance_uohm', 'subsecond_us', 'cell_voltage_min', 'microamp_hours'):
+                'subsecond_us', 'cell_voltage_min', 'microamp_hours'):
         assert txt_unit(key, 7) == '', key
 
 
@@ -60,3 +60,23 @@ def test_seconds_minutes_watts_rpm_hz_ohms_microamp_hours():
     }
     for key, unit in cases.items():
         assert txt_unit(key, 7) == unit, key
+
+
+def test_reserved_slots_have_no_unit():
+    for key in ('zero_a', 'zero_b', 'zero_c', 'zero_d', 'reserved_zero_a', 'reserved_zero_c', 'reserved_zero_d'):
+        assert txt_unit(key, 1234) == '', key
+    # only the whole key: a reading that ends in _a or _c keeps its unit
+    assert txt_unit('max_cell_temp_c', 25) == '°C'
+    assert txt_unit('pack_zero_a', 5) == 'A'
+
+
+def test_numbered_percentages_and_percentage():
+    for key in ('soc_percent_1', 'soc_percent_2', 'soc_percent_3', 'cell_percent_12', 'limit_percentage', 'duty_percentage'):
+        assert txt_unit(key, 55) == '%', key
+    assert txt_unit('percent_count', 3) == ''
+
+
+def test_milliwatt_hours_and_microohms():
+    assert txt_unit('est_pack_cap_mwh', 11_000_000) == 'mWh'
+    assert txt_unit('meas_disch_mwh', 0) == 'mWh'
+    assert txt_unit('measured_cell_impedance_uohm', 850) == 'µΩ'
