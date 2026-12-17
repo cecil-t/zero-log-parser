@@ -191,3 +191,30 @@ def test_merged_entry_numbers_keep_write_order_within_one_second():
     m = merge_log_data([a, b])
     by_payload = {e.raw_bytes[-1]: e.entry_number for e in m._get_processed_entries()}
     assert [by_payload[k] for k in (1, 2, 3, 4, 5)] == [1, 2, 3, 4, 5]
+
+
+DAY = 86400
+BMS = dict(board=LogFile.log_type_bms, vin_source='filename')
+
+
+def ride(t, first=0x20):
+    """A few clock entries from t on, a minute apart."""
+    return [('clock', t + 60 * k, bytes([first + k])) for k in range(3)]
+
+
+def test_source_files_give_each_file_its_own_header(tmp_path):
+    a = log_of(boot(T0), name='a.bin')
+    a.header_info.update([('Serial number', 'TESTMBB0001'), ('Model', 'TESTMODEL'), ('Firmware rev.', 40),
+                          ('Board rev.', 3)])
+    b = log_of(boot(T0 + 100), name='b.bin', content=b'other')
+    b.header_info.update([('Serial number', 'TESTMBB0002'), ('Model', 'TESTMODEL'), ('Firmware rev.', 41)])
+    merge_log_data([a, b]).emit_json_decoding(str(tmp_path / 'm.txt'))
+    sf = json.load(open(tmp_path / 'm.json'))['log_info']['source_files']
+    assert [(x['serial'], x['firmware_rev'], x['board_rev'], x['model']) for x in sf] == \
+        [('TESTMBB0001', 40, 3, 'TESTMODEL'), ('TESTMBB0002', 41, 'Unknown', 'TESTMODEL')]
+    assert all('pack_serial' not in x for x in sf)
+    c = log_of(ride(T0), name='c_BMS0.bin', bms='TESTBMS0001', pack='TESTPACK01', **BMS)
+    d = log_of(ride(T0 + 2 * DAY), name='d_BMS0.bin', bms='TESTBMS0001', content=b'other', **BMS)
+    merge_log_data([c, d]).emit_json_decoding(str(tmp_path / 'p.txt'))
+    sf = json.load(open(tmp_path / 'p.json'))['log_info']['source_files']
+    assert [(x['serial'], x.get('pack_serial')) for x in sf] == [('TESTBMS0001', 'TESTPACK01'), ('TESTBMS0001', None)]

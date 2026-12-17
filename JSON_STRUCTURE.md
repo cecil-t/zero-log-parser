@@ -191,7 +191,7 @@ A merged log adds these fields; a single file's output does not have them:
 
 | Field | Description |
 |-------|-------------|
-| `log_info.source_files` | One object per input file, in the order given: `name`, `entries` (its entry count), `first_timestamp` and `last_timestamp` (its earliest and latest clock or backfilled time, `null` if none), and `page_stats` where that file has it |
+| `log_info.source_files` | One object per input file, in the order given: `name`, `entries` (its entry count), `first_timestamp` and `last_timestamp` (its earliest and latest clock or backfilled time, `null` if none), that file's own `serial` (its `serial_number`, or on a BMS log its `bms_serial_number`), `pack_serial` where its header gives one, `firmware_rev`, `board_rev` and `model`, as its single-file `log_info` gives them, and `page_stats` where that file has it |
 | `source_file` | On every entry: the index into `source_files` of the file whose copy is shown |
 | `source_entry_number` | On every entry: its `entry_number` in that file |
 | `matched_in` | On every entry: `[source_file, entry_number]` of each copy of it in the other files, or `null` when only one file holds it |

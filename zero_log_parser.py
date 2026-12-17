@@ -10910,7 +10910,8 @@ def merge_log_data(logs, stats=None):
 
     The result's header is the newest download's, with values it lacks
     filled from the others; log_info.source_files lists every input file
-    (name, entry count, time span), and every entry names its source_file
+    (name, entry count, time span, and its own serial, pack serial,
+    firmware and board revision and model), and every entry names its source_file
     (an index into that list), its source_entry_number in that file and,
     as matched_in, the [source_file, entry number] of each copy of it in
     the other files. Entries are merged by LogMerge."""
@@ -10949,6 +10950,14 @@ def merge_log_data(logs, stats=None):
                  if e.sort_timestamp and e.time_source in ('clock', 'backfilled')]
         info = {'name': os.path.basename(s.log_file.file_path), 'entries': len(entries),
                 'first_timestamp': shown[0] if shown else None, 'last_timestamp': shown[-1] if shown else None}
+        # each file's own header, as its single-file output gives it, so that
+        # a replaced board or pack and firmware updates show file by file
+        li = s.log_info_fields()
+        info['serial'] = li['bms_serial_number'] if s.log_file.log_type == LogFile.log_type_bms else li['serial_number']
+        if li.get('pack_serial_number') not in (None, '', 'Unknown'):
+            info['pack_serial'] = li['pack_serial_number']
+        for key in ('firmware_rev', 'board_rev', 'model'):
+            info[key] = li[key]
         page_stats = getattr(s, 'header_json_fields', {}).get('page_stats')
         if page_stats is not None:
             info['page_stats'] = page_stats
