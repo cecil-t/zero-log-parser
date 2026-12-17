@@ -41,7 +41,7 @@ import re
 import string
 import struct
 from collections import OrderedDict, namedtuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import calendar
 from datetime import datetime, timedelta, timezone
 from math import trunc
@@ -119,6 +119,10 @@ class ProcessedLogEntry:
     template_id: Optional[str] = None
     event_as_read: Optional[str] = None        # the line with its original corrupted span
     event_has_newline: bool = False            # a newline inside the message: shown as " | " in text and tabular output
+    # Not in any output: what a merge of several files needs (merge_log_data)
+    raw_bytes: Optional[bytes] = field(default=None, repr=False)  # the entry's bytes as stored in the file
+    log_index: Optional[int] = None            # position in the file's log order
+    order_key: Optional[tuple] = None          # the single-file sort key (anchor time, dated, log index)
 
     def __eq__(self, other):
         """
@@ -9011,6 +9015,12 @@ class LogData(object):
                     collected_entries = [collected_entries[k] for k in kept]
                     entry_spans = [entry_spans[k] for k in kept]
 
+            # Each entry's bytes as stored, for a merge of several files
+            if len(entry_spans) == len(collected_entries):
+                for (_ts, payload, _num), span in zip(collected_entries, entry_spans):
+                    if span is not None:
+                        payload['_raw'] = bytes(self.entries[span[0]:span[0] + span[1]])
+
             # Early FST/Gen3 BMS logs that store their pages many times over:
             # fields read from another page's bytes are withheld
             # (Gen2.withhold_spliced_fields)
@@ -9161,7 +9171,10 @@ class LogData(object):
                     time_repair=entry_payload.get('time_repair'),
                     frame_repair=entry_payload.get('frame_repair'),
                     follows_entry_number=entry_payload.get('follows_entry_number'),
-                    time_note=entry_payload.get('time_note')
+                    time_note=entry_payload.get('time_note'),
+                    raw_bytes=entry_payload.get('_raw'),
+                    log_index=entry_payload['_order'][2],
+                    order_key=entry_payload['_order']
                 )
                 processed_entries.append(processed_entry)
 
@@ -9201,7 +9214,10 @@ class LogData(object):
                         message_type=message_type,
                         original_timestamp=str(int(entry.time.timestamp())),  # Use timestamp as original for Gen3
                         raw_timestamp=int(entry.time.timestamp()),
-                        time_source='clock'
+                        time_source='clock',
+                        raw_bytes=bytes(entry_payload) if isinstance(entry_payload, (bytes, bytearray)) else None,
+                        log_index=line,
+                        order_key=(-float(line), True, line)
                     )
                     processed_entries.append(processed_entry)
                 except Exception as e:
