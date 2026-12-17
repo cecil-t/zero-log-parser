@@ -108,7 +108,8 @@ zero-log-parser log_data/logfile.bin --timezone America/New_York  # US Eastern
 zero-log-parser log_data/logfile.bin --timezone Asia/Tokyo        # Japan timezone
 zero-log-parser log_data/logfile.bin --timezone UTC               # Coordinated Universal Time
 
-# Multiple files with timezone
+# Multiple files with timezone: several downloads of the same board (one MBB, or one BMS pack),
+# merged into one log with each entry once; files from different boards are refused
 zero-log-parser log_data/*.bin --timezone Europe/London -f json
 
 # Time filtering with timezone support
@@ -174,7 +175,7 @@ zero-plotting log_data/logfile.bin --plot thermal --start "last week" --timezone
 **Multiple File Support:**
 - All input files must be the same type (.bin or .csv)
 - Files are merged intelligently with duplicate removal using LogData operators
-- VIN compatibility is checked (warning shown for mismatches, force-merge if needed)
+- VIN compatibility is checked (warning shown for mismatches, force-merge if needed); files from different boards or packs are refused
 - Merged plots are named using VIN, log type and latest date: `VIN_LOGTYPE_YYYY-MM-DD_plottype.html`
 - Log type prefixes: `MBB` (Main Bike Board), `BMS` (Battery Management System), `BMS+MBB` (both)
 - Time filtering is applied after merging

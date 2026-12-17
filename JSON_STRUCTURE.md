@@ -181,6 +181,23 @@ Gen3 BMS entries whose start the download stamp wiped: when the main board relay
 
 Newest entries come first. Entries with a real time sort by time. Entries without a time of day keep their log position: they sit just after the nearest earlier dated entry, in reverse log order; a log with no dates at all comes out in reverse log order. Text output of such a log starts with the note "This log has no dates or times of day. Times are shown as time since the bike was switched on."
 
+### Several files merged into one log
+
+Given several files, the parser merges them into one log (`merge_log_data`). They must be downloads of the same board: the same VIN (from the header, or a VIN in the file name with a valid check digit), the same `platform` and the same `log_type` (MBB or BMS); BMS files must also give a `bms_serial_number` or `pack_serial_number` and share it, so two packs of one bike never merge. Otherwise the merge is refused with an error that names the reason, and nothing is written.
+
+The log is a ring buffer, so each download repeats part of the one before. An entry found in several files appears once: matched when the stored bytes are the same, when they differ only where the `00 f0 ff 00` page marker landed in one copy, when the type, time and every value both copies kept agree, or when one copy is a `CORRUPTED` record whose surviving bytes end the other. Of matched copies the one with the least damage is shown (fewest withheld or corrupted values, then the best `time_source`). Every other entry is kept. Each file's own log order is kept, and the entries are sorted as for one file.
+
+A merged log adds these fields; a single file's output does not have them:
+
+| Field | Description |
+|-------|-------------|
+| `log_info.source_files` | One object per input file, in the order given: `name`, `entries` (its entry count), `first_timestamp` and `last_timestamp` (its earliest and latest clock or backfilled time, `null` if none), and `page_stats` where that file has it |
+| `source_file` | On every entry: the index into `source_files` of the file whose copy is shown |
+| `source_entry_number` | On every entry: its `entry_number` in that file |
+| `matched_in` | On every entry: `[source_file, entry_number]` of each copy of it in the other files, or `null` when only one file holds it |
+
+`entry_number` is the entry's place in the merged log order, `1` to the entry count, and `follows_entry_number` refers to those numbers. The other `log_info` values are the newest download's, with any it lacks taken from the others; `vin_source` is `header` when any file's header gives the VIN.
+
 ## Output Format Differences
 
 The parser supports multiple output formats, each handling structured data differently:

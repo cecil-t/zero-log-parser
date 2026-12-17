@@ -115,8 +115,8 @@ def determine_output_file(input_files: list, output_file: Optional[str], format_
         }
         return base_name + extensions.get(format_type, '.txt')
     else:
-        # Multiple files - use merged naming
-        return generate_merged_output_name(input_files, format_type)
+        # Multiple files: named by parse_multiple_logs from the merged log's VIN
+        return None
 
 
 def setup_logging(verbosity_level: int) -> logging.Logger:
@@ -195,7 +195,7 @@ def main() -> int:
         output_file = determine_output_file(args.input_files, args.output, args.format)
         
         # Check if output directory exists
-        output_dir = os.path.dirname(output_file)
+        output_dir = os.path.dirname(output_file) if output_file else None
         if output_dir and not os.path.exists(output_dir):
             os.makedirs(output_dir, exist_ok=True)
         
@@ -218,9 +218,9 @@ def main() -> int:
             )
         else:
             # Multiple file parsing with merging
-            logger.info(f"Parsing {len(args.input_files)} files -> {output_file} (format: {args.format})")
+            logger.info(f"Parsing {len(args.input_files)} files (format: {args.format})")
             
-            parse_multiple_logs(
+            output_file = parse_multiple_logs(
                 bin_files=args.input_files,
                 output_file=output_file,
                 tz_code=args.timezone,

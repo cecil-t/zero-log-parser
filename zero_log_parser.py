@@ -34,6 +34,12 @@ maintaining full backward compatibility. Redundant patterns removed from improve
 
 import bisect
 import codecs
+import collections
+import copy
+import dataclasses
+import difflib
+import hashlib
+import itertools
 import json
 import logging
 import os
@@ -66,7 +72,13 @@ class UnreadableLogError(ValueError):
     The message names the reason and is meant to be shown to the user as is."""
 
 
-class MismatchingVinError(Exception):
+class MergeRefusedError(ValueError):
+    """Raised when several files cannot be merged into one log: one cannot be
+    read, or they are not downloads of the same board (merge_log_data). The
+    message names the reason and is meant to be shown to the user as is."""
+
+
+class MismatchingVinError(MergeRefusedError):
     """Raised when attempting to merge LogData objects with different VINs"""
     def __init__(self, vin1, vin2):
         self.vin1 = vin1
@@ -123,6 +135,10 @@ class ProcessedLogEntry:
     raw_bytes: Optional[bytes] = field(default=None, repr=False)  # the entry's bytes as stored in the file
     log_index: Optional[int] = None            # position in the file's log order
     order_key: Optional[tuple] = None          # the single-file sort key (anchor time, dated, log index)
+    # A merged log only (merge_log_data): where the entry came from
+    source_file: Optional[int] = None          # index into log_info.source_files
+    source_entry_number: Optional[int] = None  # its entry number in that file
+    matched_in: Optional[list] = None          # [[source_file, entry number], ...] of its copies in other files
 
     def __eq__(self, other):
         """
@@ -10112,6 +10128,9 @@ class LogData(object):
         processed_entries = self._get_processed_entries(start_time, end_time)
 
         # Prepare the JSON structure
+        log_info = self.log_info_fields()
+        if getattr(self, 'merge_sources', None):
+            log_info['source_files'] = self.source_files
         json_output = {
             'metadata': {
                 'source_file': self.log_file.file_path,
@@ -10126,22 +10145,9 @@ class LogData(object):
             # (self.header_info, from get_version_and_header); nothing ever
             # set self.vin etc., so the old getattr() reads were always
             # 'Unknown'. See analysis/json_emitter_fix.md.
-            'log_info': {
-                'vin': self.header_info.get('VIN', 'Unknown'),
-                'serial_number': self.header_info.get('Serial number', 'Unknown'),
-                'initial_date': self.header_info.get('Initial date', 'Unknown'),
-                'model': self.header_info.get('Model', 'Unknown'),
-                'firmware_rev': self.header_info.get('Firmware rev.', 'Unknown'),
-                'board_rev': self.header_info.get('Board rev.', 'Unknown'),
-                'bms_serial_number': self.header_info.get('BMS serial number', 'Unknown'),
-                'pack_serial_number': self.header_info.get('Pack serial number', 'Unknown'),
-                # 'header', 'filename' (a check-digit-valid VIN in the file name) or None
-                'vin_source': getattr(self, 'vin_source', None),
-            },
+            'log_info': log_info,
             'entries': []
         }
-        # values the header decode set for JSON only (get_version_and_header)
-        json_output['log_info'].update(getattr(self, 'header_json_fields', {}))
 
         # Convert processed entries to JSON format
         for entry in processed_entries:
@@ -10185,6 +10191,11 @@ class LogData(object):
                 json_entry['follows_entry_number'] = entry.follows_entry_number
             if entry.time_note is not None:
                 json_entry['time_note'] = entry.time_note
+            # A merged log only (merge_log_data)
+            if entry.source_file is not None:
+                json_entry['source_file'] = entry.source_file
+                json_entry['source_entry_number'] = entry.source_entry_number
+                json_entry['matched_in'] = entry.matched_in
 
             json_output['entries'].append(json_entry)
 
@@ -10196,6 +10207,34 @@ class LogData(object):
         except Exception as e:
             logger.error(f'Error writing JSON file {json_output_file}: {e}')
             raise
+
+    def log_info_fields(self):
+        """JSON log_info, as emit_json_decoding writes it for one file."""
+        log_info = {
+            'vin': self.header_info.get('VIN', 'Unknown'),
+            'serial_number': self.header_info.get('Serial number', 'Unknown'),
+            'initial_date': self.header_info.get('Initial date', 'Unknown'),
+            'model': self.header_info.get('Model', 'Unknown'),
+            'firmware_rev': self.header_info.get('Firmware rev.', 'Unknown'),
+            'board_rev': self.header_info.get('Board rev.', 'Unknown'),
+            'bms_serial_number': self.header_info.get('BMS serial number', 'Unknown'),
+            'pack_serial_number': self.header_info.get('Pack serial number', 'Unknown'),
+            # 'header', 'filename' (a check-digit-valid VIN in the file name) or None
+            'vin_source': getattr(self, 'vin_source', None),
+        }
+        # values the header decode set for JSON only (get_version_and_header)
+        log_info.update(getattr(self, 'header_json_fields', {}))
+        return log_info
+
+    def board_identity(self):
+        """What says which board a file is from (check_same_board): VIN (None
+        unless from the header or a valid VIN in the file name), platform,
+        board type, and BMS and pack serials (None when not given)."""
+        li = self.log_info_fields()
+        given = lambda v: None if v in (None, '', 'Unknown') else v
+        return {'vin': given(li['vin']) if li.get('vin_source') in ('header', 'filename') else None,
+                'platform': li.get('platform'), 'board': self.log_file.log_type,
+                'bms_serial': given(li.get('bms_serial_number')), 'pack_serial': given(li.get('pack_serial_number'))}
 
     @classmethod
     def output_line_number_field(cls, line: int):
@@ -10234,6 +10273,8 @@ class LogData(object):
             # undated entries in a time range, _get_processed_entries drops them.
             if self._processing_complete and not (start_time or end_time):
                 processed_entries = self._get_processed_entries()
+            elif getattr(self, 'merge_sources', None):
+                processed_entries = self._get_processed_entries(start_time, end_time)
             else:
                 processed_entries = self._collect_and_process_entries(logger, start_time, end_time)
 
@@ -10381,111 +10422,592 @@ class LogData(object):
         """Get VIN from header info, handling various formats"""
         return self.header_info.get('VIN', 'Unknown')
 
-    def _get_entry_key(self, entry_payload, entry_num):
-        """Generate a unique key for entry deduplication based on timestamp, event type, and content"""
-        timestamp = entry_payload.get('time', '0')
-        event = entry_payload.get('event', '')
-        conditions = entry_payload.get('conditions', '')
-
-        # For entries with identical content, use entry number as tiebreaker
-        return (timestamp, event, conditions, entry_num)
-
-    def _merge_entries(self, other_log_data):
-        """Merge entries from another LogData using cached ProcessedLogEntry objects with optimized deduplication."""
-        # Use cached ProcessedLogEntry objects for efficient set-based deduplication
-        self_entries = set(self._get_processed_entries())
-        other_entries = set(other_log_data._get_processed_entries())
-
-        # Efficient set-based merge with automatic deduplication using ProcessedLogEntry.__hash__ and __eq__
-        merged_entries_set = self_entries | other_entries
-
-        # Convert back to sorted list (newest first, matching existing behavior)
-        merged_entries_list = sorted(merged_entries_set,
-                                   key=lambda x: x.sort_timestamp if x.sort_timestamp and x.sort_timestamp > 0 else 0,
-                                   reverse=True)
-
-        # Store merged entries in the cache
-        self._processed_entries = merged_entries_list
-        self._processing_complete = True
-
-        # Update entries count
-        self.entries_count = len(merged_entries_list)
-
-        # For backward compatibility, we need to maintain the original binary/payload format
-        # This is a necessary trade-off for the optimization while maintaining compatibility
-        if self.log_version < REV2 or self.log_version == REV3:
-            # For Gen2 format, we keep the original entries format but note that it's now optimized
-            # The actual data is in _processed_entries cache
-            self.entries = b'OPTIMIZED_MERGE_DATA'  # Placeholder - actual data in _processed_entries
-        else:
-            # For Gen3 format, similar approach
-            self.entries = ['OPTIMIZED_MERGE_DATA']  # Placeholder
-
-        return len(merged_entries_list)
-
     def __add__(self, other):
-        """Merge two LogData objects using the + operator"""
+        """The merge of two logs of the same board (merge_log_data)."""
         if not isinstance(other, LogData):
             raise TypeError(f"Cannot merge LogData with {type(other).__name__}")
-
-        # Check VIN compatibility
-        self_vin = self._get_vin()
-        other_vin = other._get_vin()
-
-        if self_vin != 'Unknown' and other_vin != 'Unknown' and self_vin != other_vin:
-            raise MismatchingVinError(self_vin, other_vin)
-
-        # Create new merged LogData
-        from copy import deepcopy
-        merged = deepcopy(self)
-
-        # Merge entries with duplicate removal using optimized ProcessedLogEntry approach
-        merged._merge_entries(other)
-
-        # Prefer non-Unknown VIN
-        if merged._get_vin() == 'Unknown' and other_vin != 'Unknown':
-            merged.header_info['VIN'] = other_vin
-
-        # Merge other header info, preferring non-Unknown values
-        for key, value in other.header_info.items():
-            if key not in merged.header_info or merged.header_info[key] == 'Unknown':
-                if value != 'Unknown':
-                    merged.header_info[key] = value
-
-        return merged
+        return merge_log_data([self, other])
 
     def __iadd__(self, other):
-        """Merge another LogData object into this one using the += operator"""
-        if not isinstance(other, LogData):
-            raise TypeError(f"Cannot merge LogData with {type(other).__name__}")
-
-        # Check VIN compatibility
-        self_vin = self._get_vin()
-        other_vin = other._get_vin()
-
-        if self_vin != 'Unknown' and other_vin != 'Unknown' and self_vin != other_vin:
-            raise MismatchingVinError(self_vin, other_vin)
-
-        # Merge entries with duplicate removal
-        self.entries, self.entries_count = self._merge_entries(other.entries, other.entries_count)
-
-        # Prefer non-Unknown VIN
-        if self._get_vin() == 'Unknown' and other_vin != 'Unknown':
-            self.header_info['VIN'] = other_vin
-
-        # Merge other header info, preferring non-Unknown values
-        for key, value in other.header_info.items():
-            if key not in self.header_info or self.header_info[key] == 'Unknown':
-                if value != 'Unknown':
-                    self.header_info[key] = value
-
-        return self
+        """a += b: a becomes the merge of a and b (merge_log_data)."""
+        return self.__add__(other)
 
     def __radd__(self, other):
         """Support sum() and other right-hand addition operations"""
         if other == 0:  # sum() starts with 0
             return self
         return other.__add__(self)
+
+
+class LogMerge:
+    """Merge several downloads of the same board into one log (merge_log_data).
+
+    The board's log is a ring buffer, so each download repeats part of the
+    one before. Entries are matched across files and kept once:
+
+    - Anchors: entries with a clock time whose stored bytes occur once in
+      each file. Of the anchors two files share, the longest run in the same
+      order in both is used; an anchor out of that order is not a match.
+    - Between two anchors, entries are matched in order from each side
+      inward, then the rest by the longest common subsequence. Before the
+      first anchor and after the last only the walk from the anchor is used,
+      so an entry outside the overlap cannot match a look-alike elsewhere.
+    - Two entries match when their stored bytes are the same, or when they
+      have the same type and time and every value both copies kept agrees
+      (the copies differ only in damage), or when one is a corrupted-entry
+      record whose surviving bytes end the other.
+
+    Every entry that matches nothing is kept. Of matched copies the one with
+    the least damage is kept: fewest withheld or corrupted values, then the
+    best time (clock, rebuilt clock, backfilled, uptime, invalid, none). The
+    merged log order keeps each file's own order; the output is sorted as a
+    single file is (LogData._collect_and_process_entries), by time with
+    undated entries after the dated entry before them, and numbered in the
+    merged log order. Files are merged oldest download first whatever their
+    argument order, so the result does not depend on it.
+    """
+
+    # Matching between two anchors by longest common subsequence, up to this
+    # many entry pairs (gap length times gap length); a longer gap uses only
+    # the walks from its two anchors.
+    GAP_LCS_MAX = 40000
+    # A walk from an anchor that meets an entry with no match skips up to
+    # this many entries on one side to go on (LogMerge.resync)
+    RESYNC_SKIP = 3
+    # Shortest run of byte-identical entries that anchors two logs with no clock time at all
+    MIN_RUN = 8
+    # Structured-data keys that describe damage, not values
+    DAMAGE_KEYS = ('corrupted_fields', 'bytes_corrupted', 'corrupted_byte_count', 'raw_hex')
+    TIME_RANK = {'clock': 0, 'backfilled': 2, 'uptime': 3, 'invalid': 4, None: 5}
+
+    class Node:
+        """One entry of the merged log: its copies [(file index, entry)], the
+        copy kept, and the distinct stored bytes of the copies."""
+        __slots__ = ('copies', 'kept', 'raws')
+
+        def __init__(self, file_index, entry):
+            self.copies = [(file_index, entry)]
+            self.kept = (file_index, entry)
+            self.raws = {entry.raw_bytes} if entry.raw_bytes is not None else set()
+
+    @staticmethod
+    def damage(entry):
+        """(value damage, time rank): lower is less damaged."""
+        sd = entry.structured_data or {}
+        d = len(sd.get('corrupted_fields') or ()) + (1 if sd.get('bytes_corrupted') else 0)
+        if entry.frame_repair:
+            d += 1
+        if entry.text_restored:
+            d += len(entry.restored_spans or ()) or 1
+        if entry.message_type == 'CORRUPTED':
+            d += 100
+        t = LogMerge.TIME_RANK.get(entry.time_source, 5)
+        if entry.time_source == 'clock' and entry.time_repair:
+            t = 1
+        return d, t
+
+    @staticmethod
+    def is_damaged(entry):
+        return LogMerge.damage(entry)[0] > 0
+
+    @staticmethod
+    def has_clock_key(entry):
+        return entry.raw_bytes is not None and isinstance(entry.raw_timestamp, int) \
+            and entry.raw_timestamp >= Gen2.CLOCK_MIN
+
+    @classmethod
+    def values_agree(cls, a, b):
+        """Same type and time, and every value both copies kept is equal (at least one)."""
+        if a.message_type != b.message_type or a.message_type == 'CORRUPTED':
+            return False
+        time_damaged = lambda e: e.time_repair or e.time_source == 'invalid' or e.raw_timestamp is None
+        if a.raw_timestamp != b.raw_timestamp and not (time_damaged(a) or time_damaged(b)):
+            return False
+        sa, sb = a.structured_data, b.structured_data
+        if sa and sb:
+            wa = set(sa.get('corrupted_fields') or ())
+            wb = set(sb.get('corrupted_fields') or ())
+            shared = 0
+            for k in (set(sa) | set(sb)) - set(cls.DAMAGE_KEYS):
+                if k in wa or k in wb:
+                    continue
+                va, vb = sa.get(k), sb.get(k)
+                if va is None or vb is None:
+                    continue
+                if va != vb:
+                    return False
+                shared += 1
+            return shared > 0
+        if sa or sb:
+            return False
+        return a.event == b.event and a.conditions == b.conditions
+
+    @classmethod
+    def corrupted_fits(cls, c, x):
+        """c is a corrupted-entry record (Gen2._marker_corrupted_entry) whose
+        surviving bytes are the end of x's bytes, apart from page-marker damage."""
+        if c.message_type != 'CORRUPTED' or x.message_type == 'CORRUPTED' or x.raw_bytes is None:
+            return False
+        tail = (c.structured_data or {}).get('raw_hex')
+        if not tail or len(tail) < 8:
+            return False
+        tail = bytes.fromhex(tail)
+        forms = [x.raw_bytes]
+        try:
+            forms.append(bytes(BinaryTools.unescape_block(x.raw_bytes)))
+        except Exception:
+            pass
+        for raw in forms:
+            if len(tail) < len(raw):
+                end = raw[len(raw) - len(tail):]
+                if end == tail or cls.marker_covered(end, tail):
+                    return True
+        return False
+
+    @staticmethod
+    def marker_covered(a, b):
+        """Positions where a and b (equal length) differ, all inside a page
+        marker (Gen2.PAGE_MARKER) in one of them, a marker cut off at either
+        end included; False when they differ elsewhere or not at all."""
+        marker = Gen2.PAGE_MARKER
+        n = len(a)
+        covered = bytearray(n)
+        for x in (a, b):
+            pos = x.find(marker)
+            while pos >= 0:
+                covered[pos:pos + 4] = b'\x01' * len(covered[pos:pos + 4])
+                pos = x.find(marker, pos + 1)
+            for r in (2, 3):
+                if r <= n and x[:r] == marker[4 - r:]:
+                    covered[:r] = b'\x01' * r
+                if r <= n and x[n - r:] == marker[:r]:
+                    covered[n - r:] = b'\x01' * r
+        differ = False
+        for k in range(n):
+            if a[k] != b[k]:
+                if not covered[k]:
+                    return False
+                differ = True
+        return differ
+
+    # Bytes that show a page marker in an entry, whole or cut off at either end
+    MARKER_STARTS = (b'\xf0\xff\x00', b'\xff\x00')
+    MARKER_ENDS = (b'\x00\xf0\xff', b'\x00\xf0')
+
+    @classmethod
+    def shows_marker(cls, x):
+        return Gen2.PAGE_MARKER in x or x.startswith(cls.MARKER_STARTS) or x.endswith(cls.MARKER_ENDS)
+
+    @classmethod
+    def marker_damage_only(cls, a, b):
+        """a and b are the same stored entry with page-marker damage in one
+        or both: equal outside the marker's bytes, or one the other without
+        the first 1 to 3 bytes the marker wiped (Gen2.stamp_wiped_length)."""
+        if a is None or b is None or a == b or abs(len(a) - len(b)) > 3:
+            return False
+        if not (cls.shows_marker(a) or cls.shows_marker(b) or len(a) != len(b)):
+            return False
+        if len(a) == len(b):
+            return cls.marker_covered(a, b)
+        short, long_ = (a, b) if len(a) < len(b) else (b, a)
+        cut = len(long_) - len(short)
+        if cut > 3 or len(short) < 6:
+            return False
+        rest = long_[cut:]
+        return rest == short or cls.marker_covered(rest, short)
+
+    @staticmethod
+    def same_content(a, b):
+        """Entries with no stored bytes (rebuilt from a gap) that read the same."""
+        return a.raw_bytes is None and b.raw_bytes is None and a.message_type == b.message_type \
+            and a.raw_timestamp == b.raw_timestamp and a.event == b.event and a.conditions == b.conditions \
+            and a.structured_data == b.structured_data
+
+    @classmethod
+    def match_kind(cls, node, entry):
+        """How entry matches node: 'bytes', 'content', 'marker', 'values',
+        'corrupted' or None."""
+        raw = entry.raw_bytes
+        if raw is not None and raw in node.raws:
+            return 'bytes'
+        kept = node.kept[1]
+        if raw is None:
+            if any(cls.same_content(e, entry) for _f, e in node.copies):
+                return 'content'
+        elif any(cls.marker_damage_only(r, raw) for r in node.raws):
+            return 'marker'
+        if cls.values_agree(kept, entry):
+            return 'values'
+        if cls.corrupted_fits(kept, entry) or cls.corrupted_fits(entry, kept):
+            return 'corrupted'
+        return None
+
+    @staticmethod
+    def longest_increasing(pairs):
+        """The longest subsequence of pairs (sorted by the first item) whose second items increase."""
+        if not pairs:
+            return []
+        tails, tail_at, prev = [], [], [None] * len(pairs)
+        for k, (_a, b) in enumerate(pairs):
+            j = bisect.bisect_left(tails, b)
+            if j == len(tails):
+                tails.append(b)
+                tail_at.append(k)
+            else:
+                tails[j] = b
+                tail_at[j] = k
+            prev[k] = tail_at[j - 1] if j else None
+        out, k = [], tail_at[-1]
+        while k is not None:
+            out.append(pairs[k])
+            k = prev[k]
+        return out[::-1]
+
+    @classmethod
+    def align(cls, nodes, entries, stats=None):
+        """For the merged log so far (nodes) against one more file (entries,
+        in log order): the matches in order, [(node index, entry index, kind)],
+        and the anchors out of that order, [(node index, entry index)]. An
+        anchor out of order is still the same entry (its bytes, with a clock
+        time, occur once in each); in a legacy log it is usually the newest
+        entry, stored where the ring buffer wraps."""
+        node_keys = collections.Counter()
+        clocked = [cls.has_clock_key(node.kept[1]) for node in nodes]
+        for node, clock in zip(nodes, clocked):
+            if clock:
+                node_keys.update(node.raws)
+        node_at = {}
+        for i, node in enumerate(nodes):
+            if clocked[i]:
+                for k in node.raws:
+                    if node_keys[k] == 1:
+                        node_at[k] = i
+        entry_keys = collections.Counter(e.raw_bytes for e in entries if cls.has_clock_key(e))
+        candidates = sorted((node_at[e.raw_bytes], j) for j, e in enumerate(entries)
+                            if cls.has_clock_key(e) and entry_keys[e.raw_bytes] == 1 and e.raw_bytes in node_at)
+        anchors = cls.longest_increasing(candidates)
+        in_order = set(anchors)
+        out_of_order = [c for c in candidates if c not in in_order]
+        if not anchors and not any(clocked) and not any(cls.has_clock_key(e) for e in entries):
+            # Logs with no clock times at all: runs of at least MIN_RUN
+            # entries with the same bytes in the same order anchor instead
+            a_keys = [n.kept[1].raw_bytes if n.kept[1].raw_bytes is not None else object() for n in nodes]
+            b_keys = [e.raw_bytes if e.raw_bytes is not None else object() for e in entries]
+            sm = difflib.SequenceMatcher(None, a_keys, b_keys, autojunk=False)
+            anchors = [(blk.a + k, blk.b + k) for blk in sm.get_matching_blocks() if blk.size >= cls.MIN_RUN
+                       for k in range(blk.size)]
+            if stats is not None and anchors:
+                stats['run_anchored'] += 1
+        if stats is not None:
+            stats['anchors'] += len(anchors)
+            stats['anchors_out_of_order'] += len(candidates) - len(anchors)
+
+        matched = []
+        bounds = [(-1, -1)] + anchors + [(len(nodes), len(entries))]
+        for (a_i, a_j), (b_i, b_j) in zip(bounds, bounds[1:]):
+            lead, trail = (a_i, a_j) == (-1, -1), (b_i, b_j) == (len(nodes), len(entries))
+            gap = []
+            i, j = a_i + 1, a_j + 1
+            hi_i, hi_j = b_i - 1, b_j - 1
+            if not (lead and trail):
+                if not lead:
+                    # forward from the anchor before the gap
+                    while i <= hi_i and j <= hi_j:
+                        kind = cls.match_kind(nodes[i], entries[j])
+                        if kind is None:
+                            step = cls.resync(nodes, entries, i, j, 1, (i, j), (hi_i, hi_j))
+                            if step is None:
+                                break
+                            i, j = step
+                            continue
+                        gap.append((i, j, kind))
+                        i += 1
+                        j += 1
+                back = []
+                if not trail:
+                    # backward from the anchor after the gap
+                    while hi_i >= i and hi_j >= j:
+                        kind = cls.match_kind(nodes[hi_i], entries[hi_j])
+                        if kind is None:
+                            step = cls.resync(nodes, entries, hi_i, hi_j, -1, (i, j), (hi_i, hi_j))
+                            if step is None:
+                                break
+                            hi_i, hi_j = step
+                            continue
+                        back.append((hi_i, hi_j, kind))
+                        hi_i -= 1
+                        hi_j -= 1
+                if not lead and not trail and hi_i >= i and hi_j >= j:
+                    n, m = hi_i - i + 1, hi_j - j + 1
+                    if n * m <= cls.GAP_LCS_MAX:
+                        gap.extend(cls.lcs(nodes, entries, i, j, n, m))
+                    elif stats is not None:
+                        stats['gaps_too_long'] += 1
+                gap.extend(back[::-1])
+            if stats is not None:
+                left_n = (b_i - a_i - 1) - len(gap)
+                left_m = (b_j - a_j - 1) - len(gap)
+                if left_n and left_m:
+                    stats['gap_left_both' + ('_edge' if lead or trail else '')] += min(left_n, left_m)
+            matched.extend(gap)
+            if b_i < len(nodes):
+                matched.append((b_i, b_j, 'bytes'))
+        used_i = {i for i, _j, _k in matched}
+        used_j = {j for _i, j, _k in matched}
+        out_of_order = [(i, j) for i, j in out_of_order if i not in used_i and j not in used_j]
+        if stats is not None:
+            stats['matched_out_of_order'] += len(out_of_order)
+        return matched, out_of_order
+
+    @classmethod
+    def resync(cls, nodes, entries, i, j, step, lo, hi):
+        """Where a walk that stopped at (i, j) goes on: the nearest pair up to
+        RESYNC_SKIP entries further on one side that matches by its bytes
+        with a clock time, or else matches with the pair after it matching
+        too (or the gap ending); None if there is none."""
+        inside = lambda a, b: lo[0] <= a <= hi[0] and lo[1] <= b <= hi[1]
+        for skip in range(1, cls.RESYNC_SKIP + 1):
+            for a, b in ((i + skip * step, j), (i, j + skip * step)):
+                if not inside(a, b):
+                    continue
+                kind = cls.match_kind(nodes[a], entries[b])
+                if kind is None:
+                    continue
+                if kind in ('bytes', 'marker', 'content') and cls.has_clock_key(entries[b]):
+                    return a, b
+                na, nb = a + step, b + step
+                if not inside(na, nb) or cls.match_kind(nodes[na], entries[nb]) is not None:
+                    return a, b
+        return None
+
+    @classmethod
+    def lcs(cls, nodes, entries, i0, j0, n, m):
+        kinds = [[cls.match_kind(nodes[i0 + a], entries[j0 + b]) for b in range(m)] for a in range(n)]
+        length = [[0] * (m + 1) for _ in range(n + 1)]
+        for a in range(n - 1, -1, -1):
+            row, below = length[a], length[a + 1]
+            for b in range(m - 1, -1, -1):
+                if kinds[a][b] is not None:
+                    row[b] = below[b + 1] + 1
+                else:
+                    row[b] = max(below[b], row[b + 1])
+        out, a, b = [], 0, 0
+        while a < n and b < m:
+            if kinds[a][b] is not None and length[a][b] == length[a + 1][b + 1] + 1:
+                out.append((i0 + a, j0 + b, kinds[a][b]))
+                a += 1
+                b += 1
+            elif length[a + 1][b] >= length[a][b + 1]:
+                a += 1
+            else:
+                b += 1
+        return out
+
+    @classmethod
+    def merge(cls, files, stats=None):
+        """files: [(file index, [ProcessedLogEntry, ...] in log order)], oldest
+        download first. Returns the nodes in merged log order."""
+        nodes = []
+        for file_index, entries in files:
+            if not nodes:
+                nodes = [cls.Node(file_index, e) for e in entries]
+                continue
+            pairs, out_of_order = cls.align(nodes, entries, stats)
+            elsewhere = {ej for _ni, ej in out_of_order}
+            out, i, j = [], 0, 0
+            for ni, ej, kind in pairs + [(len(nodes), len(entries), None)]:
+                out.extend(nodes[i:ni])
+                out.extend(cls.Node(file_index, entries[k]) for k in range(j, ej) if k not in elsewhere)
+                if kind is not None:
+                    cls.add_copy(nodes[ni], file_index, entries[ej], kind, stats)
+                    out.append(nodes[ni])
+                i, j = ni + 1, ej + 1
+            for ni, ej in out_of_order:
+                cls.add_copy(nodes[ni], file_index, entries[ej], 'bytes', stats)
+            nodes = out
+        return nodes
+
+    @classmethod
+    def add_copy(cls, node, file_index, new, kind, stats):
+        if stats is not None:
+            cls.count_match(stats, node, new, kind)
+        node.copies.append((file_index, new))
+        if new.raw_bytes is not None:
+            node.raws.add(new.raw_bytes)
+        if cls.damage(new) < cls.damage(node.kept[1]):
+            node.kept = (file_index, new)
+
+    @classmethod
+    def count_match(cls, stats, node, new, kind):
+        stats['matched'] += 1
+        if kind == 'bytes':
+            same = next(e for _f, e in node.copies if e.raw_bytes == new.raw_bytes)
+            if (same.timestamp, same.time_source) == (new.timestamp, new.time_source):
+                stats['match_bytes_same_time'] += 1
+            else:
+                stats['match_bytes_time_differs'] += 1
+                stats['match_bytes_time_differs %s>%s' % (same.time_source, new.time_source)] += 1
+        else:
+            stats['match_' + kind] += 1
+
+    @staticmethod
+    def output_order(nodes):
+        """Indices of nodes in output order: the single-file sort (newest first)."""
+        def key(k):
+            anchor, dated, _idx = nodes[k].kept[1].order_key
+            return (-anchor, 1, k) if dated else (-anchor, 0, -k)
+        return sorted(range(len(nodes)), key=key)
+
+
+
+def merge_log_data(logs, stats=None):
+    """One LogData holding the merge of logs (LogData objects in argument
+    order; a merged one counts as the files it was made from).
+
+    The files must be the same board: the same VIN (from the header, or a
+    check-digit-valid VIN in the file name), the same platform and the same
+    board type (MBB or BMS); BMS files must also give a BMS or pack serial
+    and share it, so two packs of one bike never merge. Otherwise
+    MergeRefusedError (MismatchingVinError for two VINs) is raised.
+
+    The result's header is the newest download's, with values it lacks
+    filled from the others; log_info.source_files lists every input file
+    (name, entry count, time span), and every entry names its source_file
+    (an index into that list), its source_entry_number in that file and,
+    as matched_in, the [source_file, entry number] of each copy of it in
+    the other files. Entries are merged by LogMerge."""
+    singles = []
+    for log in logs:
+        singles.extend(log.merge_sources if getattr(log, 'merge_sources', None) else [log])
+    check_same_board(singles)
+
+    def newest(log):
+        dated = [e.sort_timestamp for e in log._get_processed_entries()
+                 if e.sort_timestamp and e.time_source in ('clock', 'backfilled')]
+        return (max(dated) if dated else float('-inf'), min(dated) if dated else float('-inf'),
+                len(log._get_processed_entries()), hashlib.sha1(bytes(log.log_file.raw())).hexdigest())
+    order = sorted(range(len(singles)), key=lambda k: (newest(singles[k]), k))
+    files = [(k, sorted(singles[k]._get_processed_entries(), key=lambda e: e.log_index)) for k in order]
+    nodes = LogMerge.merge(files, stats)
+
+    base = singles[order[-1]]
+    merged = copy.copy(base)
+    merged.merge_sources = singles
+    merged.header_info = OrderedDict(base.header_info)
+    for k in reversed(order[:-1]):
+        for key, value in singles[k].header_info.items():
+            if merged.header_info.get(key, 'Unknown') == 'Unknown' and value != 'Unknown':
+                merged.header_info[key] = value
+    sources = [getattr(s, 'vin_source', None) for s in singles]
+    merged.vin_source = 'header' if 'header' in sources else 'filename'
+    if merged.vin_source == 'header':
+        merged.header_info['VIN'] = next(s.header_info['VIN'] for s in singles if s.vin_source == 'header')
+    merged.header_json_fields = OrderedDict(getattr(base, 'header_json_fields', {}))
+
+    source_files = []
+    for s in singles:
+        entries = s._get_processed_entries()
+        shown = [e.timestamp for e in sorted(entries, key=lambda e: e.sort_timestamp or 0)
+                 if e.sort_timestamp and e.time_source in ('clock', 'backfilled')]
+        info = {'name': os.path.basename(s.log_file.file_path), 'entries': len(entries),
+                'first_timestamp': shown[0] if shown else None, 'last_timestamp': shown[-1] if shown else None}
+        page_stats = getattr(s, 'header_json_fields', {}).get('page_stats')
+        if page_stats is not None:
+            info['page_stats'] = page_stats
+        source_files.append(info)
+    merged.source_files = source_files
+
+    number = {}
+    for pos, node in enumerate(nodes):
+        for f, e in node.copies:
+            number[(f, e.entry_number)] = pos + 1
+    out = []
+    for k in LogMerge.output_order(nodes):
+        node = nodes[k]
+        f, e = node.kept
+        follows = e.follows_entry_number
+        out.append(dataclasses.replace(
+            e, entry_number=k + 1,
+            follows_entry_number=number.get((f, follows)) if follows is not None else None,
+            source_file=f, source_entry_number=e.entry_number,
+            matched_in=sorted([g, c.entry_number] for g, c in node.copies if g != f) or None))
+    merged._processed_entries = out
+    merged._processing_complete = True
+    merged.entries_count = len(out)
+    if stats is not None:
+        # unmatched entries from different files that would match: missed matches
+        alone = collections.defaultdict(list)
+        for n in nodes:
+            if len(n.copies) == 1 and isinstance(n.kept[1].raw_timestamp, int) \
+                    and n.kept[1].raw_timestamp >= Gen2.CLOCK_MIN:
+                alone[(n.kept[1].message_type, n.kept[1].raw_timestamp)].append(n)
+        for group in alone.values():
+            for x, y in itertools.combinations(group, 2):
+                if x.kept[0] != y.kept[0] and LogMerge.match_kind(x, y.kept[1]):
+                    stats['missed_lookalikes'] += 1
+        stats['nodes'] = len(nodes)
+        stats['nodes_with_copies'] = sum(1 for n in nodes if len(n.copies) > 1)
+        for n in nodes:
+            if len(n.copies) > 1:
+                dmg = [LogMerge.is_damaged(e) for _f, e in n.copies]
+                if any(dmg) and not LogMerge.is_damaged(n.kept[1]):
+                    stats['repaired_nodes'] += 1
+                    stats['repaired_copies'] += sum(dmg)
+                    for _f, e in n.copies:
+                        sd = e.structured_data or {}
+                        if e.message_type == 'CORRUPTED':
+                            stats['repaired corrupted record'] += 1
+                        elif sd.get('corrupted_fields'):
+                            stats['repaired withheld values'] += 1
+                            stats['repaired withheld fields'] += len(sd['corrupted_fields'])
+                        elif sd.get('bytes_corrupted'):
+                            stats['repaired corrupted bytes'] += 1
+                        elif e.frame_repair:
+                            stats['repaired wiped frame'] += 1
+                        elif e.text_restored:
+                            stats['repaired restored text'] += 1
+                elif any(dmg) and LogMerge.damage(n.kept[1]) < max(LogMerge.damage(e) for _f, e in n.copies):
+                    stats['less_damaged_nodes'] += 1
+                elif all(dmg):
+                    stats['damaged_all_copies'] += 1
+    return merged
+
+
+def check_same_board(logs):
+    """Raise MergeRefusedError unless logs are all the same board (merge_log_data)."""
+    ids = [(os.path.basename(log.log_file.file_path), log.board_identity()) for log in logs]
+    for name, i in ids:
+        if i['vin'] is None:
+            raise MergeRefusedError('Cannot merge %s: it has no VIN in its header and no valid VIN in its name, '
+                                    'so it cannot be shown to be the same bike' % name)
+        if i['board'] not in (LogFile.log_type_mbb, LogFile.log_type_bms):
+            raise MergeRefusedError('Cannot merge %s: its board type (MBB or BMS) is unknown' % name)
+        if i['platform'] is None:
+            raise MergeRefusedError('Cannot merge %s: its platform is unknown' % name)
+    first_name, first = ids[0]
+    for name, i in ids[1:]:
+        if i['vin'] != first['vin']:
+            raise MismatchingVinError(first['vin'], i['vin'])
+        for key, what in (('board', 'board type'), ('platform', 'platform')):
+            if i[key] != first[key]:
+                raise MergeRefusedError('Cannot merge %s (%s %s) with %s (%s %s): not the same board'
+                                        % (first_name, what, first[key], name, what, i[key]))
+    if first['board'] != LogFile.log_type_bms:
+        return
+    for name, i in ids:
+        if i['bms_serial'] is None and i['pack_serial'] is None:
+            raise MergeRefusedError('Cannot merge %s: it gives no BMS or pack serial, so its pack cannot be told '
+                                    'apart from another pack of the same bike' % name)
+    for key, what in (('bms_serial', 'BMS serials'), ('pack_serial', 'pack serials')):
+        values = sorted({i[key] for _n, i in ids if i[key] is not None})
+        if len(values) > 1:
+            raise MergeRefusedError('Cannot merge: the files give different %s (%s), so they are two packs or '
+                                    'two boards' % (what, ', '.join(values)))
+    if len({i['bms_serial'] for _n, i in ids} - {None}) and len({i['pack_serial'] for _n, i in ids} - {None}) \
+            and any(i['bms_serial'] is None for _n, i in ids) and any(i['pack_serial'] is None for _n, i in ids) \
+            and not any(i['bms_serial'] is not None and i['pack_serial'] is not None for _n, i in ids):
+        raise MergeRefusedError('Cannot merge: some files give only a BMS serial and others only a pack '
+                                'serial, so they cannot be shown to be the same pack')
 
 
 def parse_log(bin_file: str, output_file: str, tz_code=None, verbosity_level=1, verbose=None, logger=None, output_format='txt', start_time=None, end_time=None, unnest=False):
@@ -10563,45 +11085,34 @@ def logger_for_input(bin_file):
     return logging.getLogger(bin_file)
 
 
-def generate_merged_output_name(bin_files, output_format='txt'):
-    """Generate a meaningful output filename for merged log files"""
-    import os
+def generate_merged_output_name(bin_files, output_format='txt', vin=None):
+    """Output file name for a merge of bin_files: <VIN>_merged_<N>files_<time>.<format>.
+    vin is the merged log's VIN (from a header, or a valid VIN in a file
+    name); without it, the valid VIN every file name holds, else Unknown."""
     from datetime import datetime
 
-    # Extract common elements from filenames
-    basenames = [os.path.basename(f) for f in bin_files]
-
-    # Try to find common VIN/serial pattern
-    common_vin = None
-    for name in basenames:
-        if len(name) > 17 and name.startswith('538'):  # Zero VIN pattern
-            vin_candidate = name[:17]
-            if all(vin_candidate in other_name for other_name in basenames):
-                common_vin = vin_candidate
-                break
-
-    # Create descriptive filename
-    if common_vin:
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M')
-        filename = f"{common_vin}_merged_{len(bin_files)}files_{timestamp}.{output_format}"
-    else:
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M')
-        filename = f"zero_logs_merged_{len(bin_files)}files_{timestamp}.{output_format}"
-
-    return filename
+    if not vin:
+        vins = {filename_vin(os.path.basename(f)) for f in bin_files}
+        vin = vins.pop() if len(vins) == 1 and None not in vins else None
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M')
+    return f"{vin or 'Unknown'}_merged_{len(bin_files)}files_{timestamp}.{output_format}"
 
 
 def parse_multiple_logs(bin_files, output_file, tz_code=None, verbosity_level=1, verbose=None, logger=None, output_format='txt', start_time=None, end_time=None, unnest=False):
     """
-    Parse multiple Zero binary log files and merge them intelligently
+    Parse several downloads of the same board and write them as one log
+    (merge_log_data). Raises MergeRefusedError, writing nothing, when a file
+    cannot be read or the files are not the same board.
 
     Args:
         bin_files: List of binary log file paths
-        output_file: Output filename for merged result
+        output_file: Output filename for merged result; None names it
+            generate_merged_output_name(bin_files, output_format, merged VIN)
         tz_code: Timezone offset
         verbose: Enable verbose logging
         logger: Logger instance
         output_format: Output format (txt, csv, tsv, json)
+    Returns the output file name.
     """
     # Handle backward compatibility for verbose parameter
     if verbose is not None:
@@ -10619,53 +11130,23 @@ def parse_multiple_logs(bin_files, output_file, tz_code=None, verbosity_level=1,
         if not is_log_file_path(bin_file):
             logger.warning(f"File may not be a valid log file: {bin_file}")
 
-    merged_log_data = None
-    successful_files = 0
-
-    # Convert timezone offset to seconds
     timezone_offset = get_timezone_offset(tz_code)
-
-    # Process each file and merge
+    logs = []
     for i, bin_file in enumerate(bin_files):
+        logger.info('[%d/%d] Processing %s', i + 1, len(bin_files), bin_file)
         try:
-            logger.info('[%d/%d] Processing %s', i+1, len(bin_files), bin_file)
-
-            # Parse individual file to LogData
-            log_file = LogFile(bin_file, logger=logger)
-            log_data = LogData(log_file, timezone_offset=timezone_offset, verbosity_level=verbosity_level)
-
-            if merged_log_data is None:
-                # First file becomes the base
-                merged_log_data = log_data
-                successful_files = 1
-                logger.info('Base log data: %s entries', len(log_data.entries) if hasattr(log_data, 'entries') else 'unknown')
-            else:
-                # Merge with existing data using LogData's smart merging
-                try:
-                    merged_log_data = merged_log_data + log_data
-                    successful_files += 1
-                    logger.info('Merged successfully. Total entries: %s',
-                              len(merged_log_data.entries) if hasattr(merged_log_data, 'entries') else 'unknown')
-                except MismatchingVinError as e:
-                    logger.error('VIN mismatch: %s', e)
-                    logger.error('Skipping file: %s', bin_file)
-                    continue
-                except Exception as e:
-                    logger.error('Failed to merge %s: %s', bin_file, e)
-                    logger.error('Skipping file: %s', bin_file)
-                    continue
-
+            log_data = LogData(LogFile(bin_file, logger=logger), timezone_offset=timezone_offset,
+                               verbosity_level=verbosity_level)
+            log_data.require_zero_log()
         except Exception as e:
-            logger.error('Failed to process %s: %s', bin_file, e)
-            continue
+            raise MergeRefusedError('Cannot merge: %s cannot be read (%s)' % (os.path.basename(bin_file), e)) from e
+        logs.append(log_data)
 
-    if merged_log_data is None:
-        raise RuntimeError("No files could be processed successfully")
-
-    if successful_files < len(bin_files):
-        logger.warning('Successfully merged %d out of %d files', successful_files, len(bin_files))
-    else:
-        logger.info('Successfully merged all %d files', successful_files)
+    merged_log_data = merge_log_data(logs)
+    logger.info('Merged %d files: %d entries', len(bin_files), merged_log_data.entries_count)
+    if output_file is None:
+        output_file = generate_merged_output_name(bin_files, output_format.lower(),
+                                                  vin=merged_log_data.header_info.get('VIN'))
 
     # Output merged result
     logger.info('Writing merged log to %s', output_file)
@@ -10692,6 +11173,7 @@ def parse_multiple_logs(bin_files, output_file, tz_code=None, verbosity_level=1,
             merged_log_data.emit_zero_compatible_decoding(output_file, start_time=start_time, end_time=end_time)
 
     logger.info('Multi-file parsing completed: %s', output_file)
+    return output_file
 
 
 def main():
@@ -10775,8 +11257,7 @@ def main():
                   start_time=start_time, end_time=end_time, unnest=args.unnest)
     else:
         # Multiple files - use new multi-file parsing
-        output_file = args.output or generate_merged_output_name(bin_files, output_format)
-        parse_multiple_logs(bin_files, output_file,
+        parse_multiple_logs(bin_files, args.output,
                             tz_code=tz_code, verbosity_level=verbosity_level, output_format=output_format,
                             start_time=start_time, end_time=end_time, unnest=args.unnest)
 
