@@ -171,3 +171,13 @@ def test_json_source_fields_only_in_a_merge(tmp_path):
     assert [x['entries'] for x in two['log_info']['source_files']] == [4, 4]
     assert {(e['source_file'], e['source_entry_number']) for e in two['entries']} >= {(0, 1), (1, 4)}
     assert sorted(e['entry_number'] for e in two['entries']) == list(range(1, 9))
+
+
+def test_merged_entry_numbers_run_along_the_time_line():
+    # each download stores its newest entry first, where the ring buffer wraps
+    a = log_of([('clock', T0 + 30, b'\x13')] + [('clock', T0 + 10 * k, bytes([0x10 + k])) for k in range(3)], 'a.bin')
+    b = log_of([('clock', T0 + 50, b'\x15')] + [('clock', T0 + 10 * k, bytes([0x10 + k])) for k in range(2, 5)], 'b.bin')
+    m = merge_log_data([a, b])
+    out = m._get_processed_entries()
+    assert [e.raw_timestamp for e in out] == [T0 + 50, T0 + 40, T0 + 30, T0 + 20, T0 + 10, T0]
+    assert [e.entry_number for e in out] == [6, 5, 4, 3, 2, 1]
