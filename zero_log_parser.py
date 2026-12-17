@@ -10700,7 +10700,7 @@ class LogMerge:
                 stats['run_anchored'] += 1
         if stats is not None:
             stats['anchors'] += len(anchors)
-            stats['anchors_out_of_order'] += len(candidates) - len(anchors)
+            stats['anchors_out_of_order'] += len(out_of_order)
 
         matched = []
         bounds = [(-1, -1)] + anchors + [(len(nodes), len(entries))]
@@ -10757,27 +10757,29 @@ class LogMerge:
         out_of_order = [(i, j, 'bytes') for i, j in out_of_order if i not in used_i and j not in used_j]
         used_i.update(i for i, _j, _k in out_of_order)
         used_j.update(j for _i, j, _k in out_of_order)
-        # Entries still unmatched whose bytes, with a clock time, occur once
-        # among the unmatched of each side are the same entry in another
-        # place: a legacy log can hold a stale copy of an older block of the
-        # ring buffer, at a different place in each download. The unmatched
-        # neighbours of every match out of order that match go with it.
-        left_n = collections.Counter(k for i, node in enumerate(nodes) if i not in used_i and clocked[i]
-                                     for k in node.raws)
-        left_e = collections.Counter(e.raw_bytes for j, e in enumerate(entries)
-                                     if j not in used_j and cls.has_clock_key(e))
-        node_left = {k: i for i, node in enumerate(nodes) if i not in used_i and clocked[i]
-                     for k in node.raws if left_n[k] == 1}
-        extra = []
+        # Entries still unmatched that have the bytes, with a clock time, of
+        # entries still unmatched in the other side are the same entries in
+        # another place: a legacy log can hold a stale copy of an older block
+        # of the ring buffer, at a different place in each download, or hold
+        # a block more than once. Copies with the same bytes pair in log
+        # order. The unmatched neighbours of every match out of order that
+        # match go with it.
+        node_left = collections.defaultdict(list)
+        for i, node in enumerate(nodes):
+            if i not in used_i and clocked[i]:
+                for k in node.raws:
+                    node_left[k].append(i)
+        entry_left = collections.defaultdict(list)
         for j, e in enumerate(entries):
-            if j in used_j or not cls.has_clock_key(e) or left_e[e.raw_bytes] != 1:
-                continue
-            i = node_left.get(e.raw_bytes)
-            if i is None or i in used_i:
-                continue
-            extra.append((i, j, 'bytes'))
-            used_i.add(i)
-            used_j.add(j)
+            if j not in used_j and cls.has_clock_key(e) and e.raw_bytes in node_left:
+                entry_left[e.raw_bytes].append(j)
+        extra = []
+        for k, js in entry_left.items():
+            free = [i for i in node_left[k] if i not in used_i]
+            for i, j in zip(free, js):
+                extra.append((i, j, 'bytes'))
+                used_i.add(i)
+                used_j.add(j)
         for i, j, _k in out_of_order + list(extra):
             for step in (1, -1):
                 a, b = i + step, j + step
@@ -10971,16 +10973,23 @@ def merge_log_data(logs, stats=None):
     merged._processing_complete = True
     merged.entries_count = len(out)
     if stats is not None:
-        # unmatched entries from different files that would match: missed matches
+        # unmatched entries from different files that would match: missed
+        # matches, counted as the entries beyond those of the file with most
         alone = collections.defaultdict(list)
         for n in nodes:
             if len(n.copies) == 1 and isinstance(n.kept[1].raw_timestamp, int) \
                     and n.kept[1].raw_timestamp >= Gen2.CLOCK_MIN:
                 alone[(n.kept[1].message_type, n.kept[1].raw_timestamp)].append(n)
         for group in alone.values():
-            for x, y in itertools.combinations(group, 2):
-                if x.kept[0] != y.kept[0] and LogMerge.match_kind(x, y.kept[1]):
-                    stats['missed_lookalikes'] += 1
+            files = collections.Counter(n.kept[0] for n in group)
+            if len(files) < 2:
+                continue
+            would = {id(n) for x, y in itertools.combinations(group, 2)
+                     if x.kept[0] != y.kept[0] and LogMerge.match_kind(x, y.kept[1])
+                     for n in (x, y)}
+            hits = collections.Counter(n.kept[0] for n in group if id(n) in would)
+            if hits:
+                stats['missed_lookalikes'] += sum(hits.values()) - max(hits.values())
         stats['nodes'] = len(nodes)
         stats['nodes_with_copies'] = sum(1 for n in nodes if len(n.copies) > 1)
         for n in nodes:
