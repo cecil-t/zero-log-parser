@@ -196,7 +196,7 @@ A merged log adds these fields; a single file's output does not have them:
 | `source_entry_number` | On every entry: its `entry_number` in that file |
 | `matched_in` | On every entry: `[source_file, entry_number]` of each copy of it in the other files, or `null` when only one file holds it |
 
-`entry_number` is the entry's place in the merged log order, `1` to the entry count, and `follows_entry_number` refers to those numbers. The other `log_info` values are the newest download's, with any it lacks taken from the others; `vin_source` is `header` when any file's header gives the VIN.
+`entry_number` is the entry's place in the merged log along its time line, `1` for the oldest entry to the entry count for the newest (entries are listed newest first, as in a single file), and `follows_entry_number` refers to those numbers. The other `log_info` values are the newest download's, with any it lacks taken from the others; `vin_source` is `header` when any file's header gives the VIN.
 
 ## Output Format Differences
 

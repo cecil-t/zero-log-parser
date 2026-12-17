@@ -10955,17 +10955,22 @@ def merge_log_data(logs, stats=None):
         source_files.append(info)
     merged.source_files = source_files
 
+    # The merged log is numbered along its time line, oldest entry first:
+    # the order of the merged entries is not any one file's stored order,
+    # so the numbers give the order the entries were written in.
+    shown = LogMerge.output_order(nodes)
+    position = {k: len(shown) - p for p, k in enumerate(shown)}
     number = {}
-    for pos, node in enumerate(nodes):
+    for k, node in enumerate(nodes):
         for f, e in node.copies:
-            number[(f, e.entry_number)] = pos + 1
+            number[(f, e.entry_number)] = position[k]
     out = []
-    for k in LogMerge.output_order(nodes):
+    for k in shown:
         node = nodes[k]
         f, e = node.kept
         follows = e.follows_entry_number
         out.append(dataclasses.replace(
-            e, entry_number=k + 1,
+            e, entry_number=position[k],
             follows_entry_number=number.get((f, follows)) if follows is not None else None,
             source_file=f, source_entry_number=e.entry_number,
             matched_in=sorted([g, c.entry_number] for g, c in node.copies if g != f) or None))
