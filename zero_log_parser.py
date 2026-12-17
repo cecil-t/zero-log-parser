@@ -11074,9 +11074,6 @@ def battery_serial_change(files):
     later day on, so that the files by date show one serial and then the
     next, never back. Anything else is unclear."""
     platform = files[0][1]['platform']
-    slots = sorted({pack_slot_from_name(n, platform) for n, _i, _l in files} - {None})
-    if len(slots) > 1:
-        return 'two packs', 'the file names mark pack %s' % ' and pack '.join(str(s + 1) for s in slots)
     groups = []
     for f in files:
         _n, i, _l = f
@@ -11089,6 +11086,9 @@ def battery_serial_change(files):
         groups.append(sum(joined, []) + [f])
     if len(groups) == 1:
         return 'one serial', ''
+    slots = sorted({pack_slot_from_name(n, platform) for n, _i, _l in files} - {None})
+    if len(slots) > 1:
+        return 'two packs', 'the file names mark pack %s' % ' and pack '.join(str(s + 1) for s in slots)
 
     def label(g):
         return '/'.join(sorted({i['bms_serial'] or i['pack_serial'] for _n, i, _l in g}))

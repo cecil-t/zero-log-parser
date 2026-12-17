@@ -260,6 +260,12 @@ def test_unclear_serial_changes_are_refused(second, why):
     assert why in str(e.value)
 
 
+def test_one_serial_merges_whatever_the_file_names_say():
+    a = log_of(ride(T0), name='x_BMS0.bin', bms='TESTBMS0001', pack='TESTPACK01', **BMS)
+    b = log_of(ride(T0) + ride(T0 + DAY), name='x_BMS1.bin', bms='TESTBMS0001', pack='TESTPACK01', content=b'2', **BMS)
+    assert merge_log_data([a, b]).entries_count == 6
+
+
 def test_a_control_byte_is_not_a_serial():
     a = log_of(ride(T0), name='a.bin', bms='TESTBMS0001', **BMS)
     b = log_of(ride(T0 + 30 * DAY), name='b.bin', pack='\x05', content=b'2', **BMS)
