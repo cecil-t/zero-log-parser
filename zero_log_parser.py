@@ -10231,7 +10231,8 @@ class LogData(object):
         unless from the header or a valid VIN in the file name), platform,
         board type, and BMS and pack serials (None when not given)."""
         li = self.log_info_fields()
-        given = lambda v: None if v in (None, '', 'Unknown') else v
+        # a serial that is not readable text (a lone control byte) is a damaged header, not a serial
+        given = lambda v: None if v in (None, '', 'Unknown') or not str(v).isprintable() else v
         return {'vin': given(li['vin']) if li.get('vin_source') in ('header', 'filename') else None,
                 'platform': li.get('platform'), 'board': self.log_file.log_type,
                 'bms_serial': given(li.get('bms_serial_number')), 'pack_serial': given(li.get('pack_serial_number'))}
@@ -10904,9 +10905,11 @@ def merge_log_data(logs, stats=None):
 
     The files must be the same board: the same VIN (from the header, or a
     check-digit-valid VIN in the file name), the same platform and the same
-    board type (MBB or BMS); BMS files must also give a BMS or pack serial
-    and share it, so two packs of one bike never merge. Otherwise
-    MergeRefusedError (MismatchingVinError for two VINs) is raised.
+    board type (MBB or BMS); BMS files must also give a BMS or pack serial.
+    Files of more than one battery serial merge only when the records show
+    one pack replacing the other (battery_serial_change), so two packs of
+    one bike never merge. Otherwise MergeRefusedError (MismatchingVinError
+    for two VINs) is raised.
 
     The result's header is the newest download's, with values it lacks
     filled from the others; log_info.source_files lists every input file
@@ -11036,6 +11039,92 @@ def merge_log_data(logs, stats=None):
     return merged
 
 
+_pack_slot_name_re = re.compile(r'bms(?:d)?([0-9])?(?![0-9])', re.IGNORECASE)
+_pack_slot_gen3_re = re.compile(r'[A-HJ-NPR-Z0-9]{17}[_-]1([0-9])$', re.IGNORECASE)
+
+
+def pack_slot_from_name(name, platform):
+    """The pack a battery file's name says it is from, 0 for the first pack,
+    or None when the name does not say. Legacy names give BMS, BMS0 or BmsD0
+    for the first pack and BMS1 or BmsD1 for the second; Gen3 names give BMS,
+    BMS1 or <VIN>_10 for the first and BMS2 or <VIN>_11 for the second."""
+    stem = re.sub(r'\.bin$', '', os.path.basename(name or ''), flags=re.IGNORECASE)
+    if platform == 'gen3':
+        m = _pack_slot_gen3_re.search(stem)
+        if m:
+            return int(m.group(1))
+    m = _pack_slot_name_re.search(stem)
+    if not m:
+        return None
+    if platform == 'gen3':
+        return int(m.group(1)) - 1 if m.group(1) else 0
+    return int(m.group(1)) if m.group(1) else 0
+
+
+def battery_serial_change(files):
+    """How battery files of one bike that show more than one serial relate:
+    ('two packs', why), ('unclear', why) or ('replacement', why).
+
+    files: [(name, board_identity, log)], every one giving a BMS or pack
+    serial. Files are one serial when they give the same BMS serial, or when
+    one gives no BMS serial and they give the same pack serial. Two packs at
+    once: the file names mark two packs, or the clock times of two serials
+    overlap. A replacement: the clock times of each serial (entries with a
+    clock time only) all come after those of the serial before it, from a
+    later day on, so that the files by date show one serial and then the
+    next, never back. Anything else is unclear."""
+    platform = files[0][1]['platform']
+    slots = sorted({pack_slot_from_name(n, platform) for n, _i, _l in files} - {None})
+    if len(slots) > 1:
+        return 'two packs', 'the file names mark pack %s' % ' and pack '.join(str(s + 1) for s in slots)
+    groups = []
+    for f in files:
+        _n, i, _l = f
+        joined = [g for g in groups if any((i['bms_serial'] and i['bms_serial'] == o['bms_serial'])
+                                           or ((not i['bms_serial'] or not o['bms_serial'])
+                                               and i['pack_serial'] and i['pack_serial'] == o['pack_serial'])
+                                           for _m, o, _k in g)]
+        for g in joined:
+            groups.remove(g)
+        groups.append(sum(joined, []) + [f])
+    if len(groups) == 1:
+        return 'one serial', ''
+
+    def label(g):
+        return '/'.join(sorted({i['bms_serial'] or i['pack_serial'] for _n, i, _l in g}))
+
+    def day(t):
+        return datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d')
+    spans = []
+    for g in groups:
+        times = [e.sort_timestamp for _n, _i, log in g for e in log._get_processed_entries()
+                 if e.time_source == 'clock' and e.sort_timestamp]
+        spans.append((min(times), max(times)) if times else None)
+    for a in range(len(groups)):
+        for b in range(a + 1, len(groups)):
+            x, y = spans[a], spans[b]
+            if x and y and x[0] <= y[1] and y[0] <= x[1]:
+                return 'two packs', 'serials %s (%s to %s) and %s (%s to %s) log at the same time' % (
+                    label(groups[a]), day(x[0]), day(x[1]), label(groups[b]), day(y[0]), day(y[1]))
+    if None in spans:
+        return 'unclear', 'serial %s has no clock times to compare' % ', '.join(
+            label(g) for g, sp in zip(groups, spans) if sp is None)
+    order = sorted(range(len(groups)), key=lambda k: spans[k][0])
+    for a, b in zip(order, order[1:]):
+        if day(spans[a][1]) >= day(spans[b][0]):
+            return 'unclear', 'serial %s ends and serial %s starts on the same day (%s)' % (
+                label(groups[a]), label(groups[b]), day(spans[b][0]))
+    dated = sorted((max(e.sort_timestamp for e in log._get_processed_entries()
+                        if e.time_source == 'clock' and e.sort_timestamp), k)
+                   for k, g in enumerate(groups) for _n, _i, log in g
+                   if any(e.time_source == 'clock' and e.sort_timestamp for e in log._get_processed_entries()))
+    runs = [k for p, (_t, k) in enumerate(dated) if p == 0 or dated[p - 1][1] != k]
+    if len(runs) != len(set(runs)):
+        return 'unclear', 'the files by date go back and forth between the serials'
+    return 'replacement', ' then '.join('%s (%s to %s)' % (label(groups[k]), day(spans[k][0]), day(spans[k][1]))
+                                        for k in order)
+
+
 def check_same_board(logs):
     """Raise MergeRefusedError unless logs are all the same board (merge_log_data)."""
     ids = [(os.path.basename(log.log_file.file_path), log.board_identity()) for log in logs]
@@ -11061,16 +11150,29 @@ def check_same_board(logs):
         if i['bms_serial'] is None and i['pack_serial'] is None:
             raise MergeRefusedError('Cannot merge %s: it gives no BMS or pack serial, so its pack cannot be told '
                                     'apart from another pack of the same bike' % name)
-    for key, what in (('bms_serial', 'BMS serials'), ('pack_serial', 'pack serials')):
-        values = sorted({i[key] for _n, i in ids if i[key] is not None})
-        if len(values) > 1:
-            raise MergeRefusedError('Cannot merge: the files give different %s (%s), so they are two packs or '
-                                    'two boards' % (what, ', '.join(values)))
     if len({i['bms_serial'] for _n, i in ids} - {None}) and len({i['pack_serial'] for _n, i in ids} - {None}) \
             and any(i['bms_serial'] is None for _n, i in ids) and any(i['pack_serial'] is None for _n, i in ids) \
             and not any(i['bms_serial'] is not None and i['pack_serial'] is not None for _n, i in ids):
         raise MergeRefusedError('Cannot merge: some files give only a BMS serial and others only a pack '
                                 'serial, so they cannot be shown to be the same pack')
+    by_bms = collections.defaultdict(set)
+    for _n, i in ids:
+        if i['bms_serial'] is not None and i['pack_serial'] is not None:
+            by_bms[i['bms_serial']].add(i['pack_serial'])
+    for bms, packs in sorted(by_bms.items()):
+        if len(packs) > 1:
+            raise MergeRefusedError('Cannot merge: files with BMS serial %s give different pack serials (%s), '
+                                    'so it is unclear which pack they are from' % (bms, ', '.join(sorted(packs))))
+    # A bike's battery can be replaced: files of more than one serial merge
+    # when the records show one serial after the other. Two packs logging at
+    # the same time never merge.
+    verdict, why = battery_serial_change([(n, i, log) for (n, i), log in zip(ids, logs)])
+    if verdict == 'two packs':
+        raise MergeRefusedError('Cannot merge: these are two packs of one bike, logging at the same time '
+                                '(%s)' % why)
+    if verdict == 'unclear':
+        raise MergeRefusedError('Cannot merge: the files give different battery serials and the records do not '
+                                'show one pack replacing the other (%s)' % why)
 
 
 def parse_log(bin_file: str, output_file: str, tz_code=None, verbosity_level=1, verbose=None, logger=None, output_format='txt', start_time=None, end_time=None, unnest=False):

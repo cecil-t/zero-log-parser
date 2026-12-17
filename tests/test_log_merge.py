@@ -7,7 +7,8 @@ from collections import OrderedDict
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from zero_log_parser import (LogData, LogFile, LogMerge, ProcessedLogEntry, MergeRefusedError,
-                             MismatchingVinError, merge_log_data, generate_merged_output_name, Gen2, REV0)
+                             MismatchingVinError, merge_log_data, generate_merged_output_name, Gen2, REV0,
+                             pack_slot_from_name)
 
 VIN_A = '538TESTA4NAB00001'     # invented, check digit valid
 VIN_B = '538TESTB5NAB00002'     # invented, check digit valid
@@ -218,3 +219,63 @@ def test_source_files_give_each_file_its_own_header(tmp_path):
     merge_log_data([c, d]).emit_json_decoding(str(tmp_path / 'p.txt'))
     sf = json.load(open(tmp_path / 'p.json'))['log_info']['source_files']
     assert [(x['serial'], x.get('pack_serial')) for x in sf] == [('TESTBMS0001', 'TESTPACK01'), ('TESTBMS0001', None)]
+
+
+def test_a_replaced_pack_merges():
+    old = log_of(ride(T0), name='x_BMS0_1.bin', bms='TESTBMS0001', pack='TESTPACK01', **BMS)
+    old2 = log_of(ride(T0 + DAY), name='x_BMS0_2.bin', bms='TESTBMS0001', pack='TESTPACK01', content=b'2', **BMS)
+    new = log_of(ride(T0 + 30 * DAY), name='x_BMS0_3.bin', bms='TESTBMS0002', pack='TESTPACK02', content=b'3', **BMS)
+    m = merge_log_data([new, old, old2])
+    assert m.entries_count == 9
+    # the BMS board of one pack replaced, then the whole pack: a chain of three serials
+    board = log_of(ride(T0 + 10 * DAY), name='x_BMS0_4.bin', bms='TESTBMS0003', pack='TESTPACK01', content=b'4', **BMS)
+    assert merge_log_data([old, board, new]).entries_count == 9
+
+
+@pytest.mark.parametrize('names, starts, why', [
+    (('x_BMS0.bin', 'x_BMS1.bin'), (T0, T0 + 30 * DAY), 'file names mark pack 1 and pack 2'),
+    (('x_BMS.bin', 'x_BmsD1.bin'), (T0, T0 + 30 * DAY), 'file names mark pack 1 and pack 2'),
+    (('a.bin', 'b.bin'), (T0, T0 + 60), 'log at the same time'),
+])
+def test_two_packs_at_once_are_refused(names, starts, why):
+    a = log_of(ride(starts[0]), name=names[0], bms='TESTBMS0001', pack='TESTPACK01', **BMS)
+    b = log_of(ride(starts[1]), name=names[1], bms='TESTBMS0002', pack='TESTPACK02', content=b'2', **BMS)
+    with pytest.raises(MergeRefusedError, match='two packs of one bike') as e:
+        merge_log_data([a, b])
+    assert why in str(e.value)
+
+
+ONE_AM = T0 - T0 % DAY + 3600
+
+
+@pytest.mark.parametrize('second, why', [
+    (ride(ONE_AM + 7200), 'on the same day'),
+    ([('uptime', 5, b'\x30'), ('uptime', 9, b'\x31')], 'no clock times'),
+])
+def test_unclear_serial_changes_are_refused(second, why):
+    a = log_of(ride(ONE_AM), name='a.bin', bms='TESTBMS0001', **BMS)
+    b = log_of(second, name='b.bin', bms='TESTBMS0002', content=b'2', **BMS)
+    with pytest.raises(MergeRefusedError, match='do not show one pack replacing the other') as e:
+        merge_log_data([a, b])
+    assert why in str(e.value)
+
+
+def test_a_control_byte_is_not_a_serial():
+    a = log_of(ride(T0), name='a.bin', bms='TESTBMS0001', **BMS)
+    b = log_of(ride(T0 + 30 * DAY), name='b.bin', pack='\x05', content=b'2', **BMS)
+    with pytest.raises(MergeRefusedError, match='gives no BMS or pack serial'):
+        merge_log_data([a, b])
+
+
+@pytest.mark.parametrize('name, platform, slot', [
+    ('538TESTA4NAB00001_BMS0_2020-01-11.bin', 'legacy', 0),
+    ('538TESTA4NAB00001_BmsD1_2020-01-11.bin', 'legacy', 1),
+    ('538TESTA4NAB00001_BMS_2020-01-11.bin', 'legacy', 0),
+    ('538TESTA4NAB00001_MBB_2020-01-11.bin', 'legacy', None),
+    ('20200101_10.00_538TESTA4NAB00001_BMS1.bin', 'gen3', 0),
+    ('20200101_10.00_538TESTA4NAB00001_BMS2.bin', 'gen3', 1),
+    ('20200101-10.00-538TESTA4NAB00001-11.bin', 'gen3', 1),
+    ('20200101_10.00_538TESTA4NAB00001_10.bin', 'gen3', 0),
+])
+def test_pack_slot_from_name(name, platform, slot):
+    assert pack_slot_from_name(name, platform) == slot

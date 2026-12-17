@@ -175,7 +175,7 @@ zero-plotting log_data/logfile.bin --plot thermal --start "last week" --timezone
 **Multiple File Support:**
 - All input files must be the same type (.bin or .csv)
 - Files are merged intelligently with duplicate removal using LogData operators
-- VIN compatibility is checked (warning shown for mismatches, force-merge if needed); files from different boards or packs are refused
+- VIN compatibility is checked (warning shown for mismatches, force-merge if needed); files from different boards, or from two packs logging at the same time, are refused (a pack replaced over time merges)
 - Merged plots are named using VIN, log type and latest date: `VIN_LOGTYPE_YYYY-MM-DD_plottype.html`
 - Log type prefixes: `MBB` (Main Bike Board), `BMS` (Battery Management System), `BMS+MBB` (both)
 - Time filtering is applied after merging
