@@ -181,3 +181,13 @@ def test_merged_entry_numbers_run_along_the_time_line():
     out = m._get_processed_entries()
     assert [e.raw_timestamp for e in out] == [T0 + 50, T0 + 40, T0 + 30, T0 + 20, T0 + 10, T0]
     assert [e.entry_number for e in out] == [6, 5, 4, 3, 2, 1]
+
+
+def test_merged_entry_numbers_keep_write_order_within_one_second():
+    spec = [('clock', T0, b'\x01'), ('clock', T0, b'\x02'), ('clock', T0, b'\x03'), ('uptime', 0, b'\x04'),
+            ('clock', T0 + 9, b'\x05')]
+    a = log_of(spec, 'a.bin')
+    b = log_of(spec[:4], 'b.bin')
+    m = merge_log_data([a, b])
+    by_payload = {e.raw_bytes[-1]: e.entry_number for e in m._get_processed_entries()}
+    assert [by_payload[k] for k in (1, 2, 3, 4, 5)] == [1, 2, 3, 4, 5]

@@ -10957,9 +10957,13 @@ def merge_log_data(logs, stats=None):
 
     # The merged log is numbered along its time line, oldest entry first:
     # the order of the merged entries is not any one file's stored order,
-    # so the numbers give the order the entries were written in.
+    # so the numbers give the order the entries were written in. Entries
+    # with the same time keep their order in the log, as do the entries
+    # without a clock time that follow a dated one.
     shown = LogMerge.output_order(nodes)
-    position = {k: len(shown) - p for p, k in enumerate(shown)}
+    written = sorted(range(len(nodes)), key=lambda k: (nodes[k].kept[1].order_key[0],
+                                                      0 if nodes[k].kept[1].order_key[1] else 1, k))
+    position = {k: p + 1 for p, k in enumerate(written)}
     number = {}
     for k, node in enumerate(nodes):
         for f, e in node.copies:
