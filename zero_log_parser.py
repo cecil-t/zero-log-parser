@@ -10667,7 +10667,7 @@ class LogMerge:
     def align(cls, nodes, entries, stats=None):
         """For the merged log so far (nodes) against one more file (entries,
         in log order): the matches in order, [(node index, entry index, kind)],
-        and the anchors out of that order, [(node index, entry index)]. An
+        and the matches out of that order, in the same form. An
         anchor out of order is still the same entry (its bytes, with a clock
         time, occur once in each); in a legacy log it is usually the newest
         entry, stored where the ring buffer wraps."""
@@ -10754,10 +10754,46 @@ class LogMerge:
                 matched.append((b_i, b_j, 'bytes'))
         used_i = {i for i, _j, _k in matched}
         used_j = {j for _i, j, _k in matched}
-        out_of_order = [(i, j) for i, j in out_of_order if i not in used_i and j not in used_j]
+        out_of_order = [(i, j, 'bytes') for i, j in out_of_order if i not in used_i and j not in used_j]
+        used_i.update(i for i, _j, _k in out_of_order)
+        used_j.update(j for _i, j, _k in out_of_order)
+        # Entries still unmatched whose bytes, with a clock time, occur once
+        # among the unmatched of each side are the same entry in another
+        # place: a legacy log can hold a stale copy of an older block of the
+        # ring buffer, at a different place in each download. The unmatched
+        # neighbours of every match out of order that match go with it.
+        left_n = collections.Counter(k for i, node in enumerate(nodes) if i not in used_i and clocked[i]
+                                     for k in node.raws)
+        left_e = collections.Counter(e.raw_bytes for j, e in enumerate(entries)
+                                     if j not in used_j and cls.has_clock_key(e))
+        node_left = {k: i for i, node in enumerate(nodes) if i not in used_i and clocked[i]
+                     for k in node.raws if left_n[k] == 1}
+        extra = []
+        for j, e in enumerate(entries):
+            if j in used_j or not cls.has_clock_key(e) or left_e[e.raw_bytes] != 1:
+                continue
+            i = node_left.get(e.raw_bytes)
+            if i is None or i in used_i:
+                continue
+            extra.append((i, j, 'bytes'))
+            used_i.add(i)
+            used_j.add(j)
+        for i, j, _k in out_of_order + list(extra):
+            for step in (1, -1):
+                a, b = i + step, j + step
+                while 0 <= a < len(nodes) and 0 <= b < len(entries) and a not in used_i and b not in used_j:
+                    kind = cls.match_kind(nodes[a], entries[b])
+                    if kind is None:
+                        break
+                    extra.append((a, b, kind))
+                    used_i.add(a)
+                    used_j.add(b)
+                    a += step
+                    b += step
         if stats is not None:
             stats['matched_out_of_order'] += len(out_of_order)
-        return matched, out_of_order
+            stats['matched_elsewhere'] += len(extra)
+        return matched, out_of_order + extra
 
     @classmethod
     def resync(cls, nodes, entries, i, j, step, lo, hi):
@@ -10813,7 +10849,7 @@ class LogMerge:
                 nodes = [cls.Node(file_index, e) for e in entries]
                 continue
             pairs, out_of_order = cls.align(nodes, entries, stats)
-            elsewhere = {ej for _ni, ej in out_of_order}
+            elsewhere = {ej for _ni, ej, _kind in out_of_order}
             out, i, j = [], 0, 0
             for ni, ej, kind in pairs + [(len(nodes), len(entries), None)]:
                 out.extend(nodes[i:ni])
@@ -10822,8 +10858,8 @@ class LogMerge:
                     cls.add_copy(nodes[ni], file_index, entries[ej], kind, stats)
                     out.append(nodes[ni])
                 i, j = ni + 1, ej + 1
-            for ni, ej in out_of_order:
-                cls.add_copy(nodes[ni], file_index, entries[ej], 'bytes', stats)
+            for ni, ej, kind in out_of_order:
+                cls.add_copy(nodes[ni], file_index, entries[ej], kind, stats)
             nodes = out
         return nodes
 
