@@ -37,7 +37,11 @@ def log_of(spec, name='a.bin', vin=VIN_A, vin_source='header', board=LogFile.log
             anchor = float(ts)
         ents.append(e)
     ld = object.__new__(LogData)
-    ld.log_file = types.SimpleNamespace(log_type=board, file_path=name, raw=lambda: content or name.encode())
+    # a file whose own header gives its board type
+    ld.log_file = types.SimpleNamespace(log_type=board, file_path=name, raw=lambda: content or name.encode(),
+                                        has_classic_vin=False,
+                                        get_header_log_type=lambda: board if board in ('MBB', 'BMS') else None,
+                                        get_filename_log_type=lambda: None)
     ld.header_info = OrderedDict([('VIN', vin or 'Unknown'), ('Serial number', 'Unknown'),
                                   ('BMS serial number', bms or 'Unknown'), ('Pack serial number', pack or 'Unknown')])
     ld.vin_source = vin_source if vin else None

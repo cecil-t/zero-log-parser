@@ -251,7 +251,11 @@ def test_log_type_fst_ecuid_file_uses_magic():
     assert j['metadata']['log_type'] == 'MBB'
 
 
-def test_log_type_unknown_magic_matches_text_title():
-    ld, j = _json_for_named(MBB_JUNK_MAGIC, '538SD4Z22DCB03041_MBB_2018-09-18.bin')
+def test_log_type_unknown_magic_settled_by_the_header_block():
+    # LogFile.log_type stays 'Unknown Type' (the decode is unchanged), but the
+    # classic MBB header block settles MBB, and JSON says the same as the
+    # text title.
+    ld, j = _json_for_named(MBB_JUNK_MAGIC, 'junk_magic_MBB.bin')
     assert ld.log_file.log_type == 'Unknown Type'
-    assert j['metadata']['log_type'] == 'Unknown Type'
+    assert ld.settled_identity()['board_from'][0] == 'header'
+    assert j['metadata']['log_type'] == ld.output_log_type() == 'MBB'

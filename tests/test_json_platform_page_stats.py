@@ -239,10 +239,24 @@ def test_classic_bms_magic_with_unlisted_layout_byte_is_legacy():
     assert 'page_stats' not in log_info
 
 
-def test_unrecognized_file():
-    # no magic, no VIN at any known offset, not a ring-buffer or Gen3 start
+def test_classic_event_log_header_alone_settles_legacy():
+    # no magic, no VIN at any known offset, not a ring-buffer or Gen3 start:
+    # the classic event log header (0xa2a2a2a2) the walker reads settles the
+    # platform; nothing settles the board type
     buf = bytearray(_classic_mbb(None, size=0x20000))
     buf[0:4] = b'\x00\x00\x00\x00'
+    ld, txt, log_info = _run(bytes(buf), 'synthetic.bin')
+    assert ld.log_file.log_type == 'Unknown Type'
+    assert log_info['platform'] == 'legacy'
+    assert 'page_stats' not in log_info
+    _no_text_output(txt)
+
+
+def test_unrecognized_file():
+    # no magic, no VIN, no event log header, one entry found by its 0xb2 marker
+    buf = bytearray(0x20000)
+    body = bytes([0xfd]) + struct.pack('<I', T0) + b'hello\x00'
+    buf[0x700:0x700 + len(body) + 2] = bytes([0xb2, len(body) + 2]) + body
     ld, txt, log_info = _run(bytes(buf), 'synthetic.bin')
     assert ld.log_file.log_type == 'Unknown Type'
     assert log_info['platform'] is None
@@ -250,12 +264,13 @@ def test_unrecognized_file():
     _no_text_output(txt)
 
 
-def test_bms_file_with_erased_start_is_unrecognized():
-    # log type from the file name; the magic and layout byte are erased
+def test_bms_file_with_erased_start_settled_by_layout():
+    # log type from the file name; the magic and layout byte are erased; the
+    # classic event log header settles the platform
     buf = bytearray(0x40000)
     buf[0:5] = b'\xff' * 5
     _event_log(buf)
     ld, txt, log_info = _run(bytes(buf), 'synthetic_BMS.bin')
     assert ld.log_file.log_type == 'BMS'
-    assert log_info['platform'] is None
+    assert log_info['platform'] == 'legacy'
     assert 'page_stats' not in log_info

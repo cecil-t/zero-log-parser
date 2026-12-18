@@ -852,6 +852,28 @@ class LogFile:
             log_type = self.log_type_unknown
         return log_type
 
+    def get_header_log_type(self):
+        """'MBB' or 'BMS' as the file's own header gives it, or None: what
+        get_log_type reads before it falls back to the file name. Text at
+        0x000 or 0x00d that is not MBB or BMS (log text, or the build date of
+        the 131,072-byte layout) gives None here."""
+        if Gen2.is_fst_platform_file(self._data):
+            fst_type = Gen2.fst_log_type(self._data)
+            if fst_type:
+                return fst_type
+        for address in (0x000, 0x00d):
+            if self.is_printable(address, count=3):
+                text = self.unpack_str(address, count=3)
+                return text if text in (self.log_type_mbb, self.log_type_bms) else None
+        return None
+
+    def get_filename_log_type(self):
+        """'MBB' or 'BMS' when the file name carries exactly one of the two
+        marks, else None."""
+        name = os.path.basename(self.file_path).upper()
+        marks = [t for t in (self.log_type_mbb, self.log_type_bms) if t in name]
+        return marks[0] if len(marks) == 1 else None
+
     def is_mbb(self):
         return self.log_type == self.log_type_mbb
 
@@ -9326,6 +9348,9 @@ class LogData(object):
         # MBB with a valid VIN, classic BMS with a known layout, or a
         # ring-buffer file); used with the classic magic for log_info.platform
         legacy_header = False
+        # True when the classic MBB header block is found away from its
+        # standard offsets (find_shifted_classic_header)
+        self.shifted_classic_header = False
         if len(sys_info) == 0 and (self.log_file.is_mbb() or self.log_file.is_unknown()):
             # Ring buffer format (2024+ firmware) files start directly with log
             # entries, so byte 0 == 0xb2 is a high-confidence, unconditional
@@ -9612,6 +9637,7 @@ class LogData(object):
             if header_vin is None and not Gen2.is_fst_platform_file(log.raw()):
                 shifted = self.find_shifted_classic_header(log.raw())
                 if shifted is not None:
+                    self.shifted_classic_header = True
                     header_vin = shifted['VIN']
                     for key in ('Serial number', 'VIN', 'Firmware rev.', 'Board rev.', 'Model'):
                         sys_info[key] = shifted[key]
@@ -10134,8 +10160,8 @@ class LogData(object):
         json_output = {
             'metadata': {
                 'source_file': self.log_file.file_path,
-                # LogFile.log_type, the same value the text output's title shows
-                'log_type': self.log_file.log_type,
+                # output_log_type(), the same value the text output's title shows
+                'log_type': self.output_log_type(),
                 'parser_version': f'zero-log-parser-{PARSER_VERSION}',
                 'generated_at': datetime.now().isoformat(),
                 'timezone': f'UTC{self.timezone_offset/3600:+.1f}' if self.timezone_offset else 'UTC+0.0',
@@ -10224,6 +10250,8 @@ class LogData(object):
         }
         # values the header decode set for JSON only (get_version_and_header)
         log_info.update(getattr(self, 'header_json_fields', {}))
+        if 'platform' in log_info:
+            log_info['platform'] = self.output_platform()
         return log_info
 
     def board_identity(self):
@@ -10233,9 +10261,138 @@ class LogData(object):
         li = self.log_info_fields()
         # a serial that is not readable text (a lone control byte) is a damaged header, not a serial
         given = lambda v: None if v in (None, '', 'Unknown') or not str(v).isprintable() else v
+        settled = self.settled_identity()
         return {'vin': given(li['vin']) if li.get('vin_source') in ('header', 'filename') else None,
-                'platform': li.get('platform'), 'board': self.log_file.log_type,
+                'platform': settled['platform'], 'board': settled['board'], 'unclear': settled['unclear'],
                 'bms_serial': given(li.get('bms_serial_number')), 'pack_serial': given(li.get('pack_serial_number'))}
+
+    # Entry types, as the decode reads them, that only one board of a
+    # platform writes. Legacy: every type here is in at least 97% of the files
+    # whose header gives that board and in at most 0.7% of the other board's
+    # files, a few misframed entries each. Gen3: the datasheet's one-board
+    # ranges (Gen2.FST_MBB_ONLY_TYPES and FST_BMS_ONLY_TYPES); 0x4b-0x54 are
+    # written by both boards. The platform sets are the legacy board types
+    # against the whole Gen3 type range.
+    IDENTITY_BOARD_TYPES = {
+        ('legacy', LogFile.log_type_mbb): frozenset((0x28, 0x2a, 0x2c, 0x2d, 0x30, 0x33, 0x34, 0x36, 0x3c)),
+        ('legacy', LogFile.log_type_bms): frozenset((0x03, 0x04, 0x08, 0x0b, 0x0d, 0x15, 0x16, 0x18)),
+        ('gen3', LogFile.log_type_mbb): frozenset(Gen2.FST_MBB_ONLY_TYPES),
+        ('gen3', LogFile.log_type_bms): frozenset(Gen2.FST_BMS_ONLY_TYPES),
+    }
+    IDENTITY_PLATFORM_TYPES = {
+        'legacy': IDENTITY_BOARD_TYPES[('legacy', LogFile.log_type_mbb)]
+        | IDENTITY_BOARD_TYPES[('legacy', LogFile.log_type_bms)],
+        'gen3': frozenset(range(0x46, 0x8e)),
+    }
+    # An entry-type answer needs at least this many entries of the listed
+    # types, and this share of them on one side.
+    IDENTITY_TYPE_MINIMUM = 10
+    IDENTITY_TYPE_SHARE = 0.9
+
+    @classmethod
+    def _identity_from_counts(cls, counts, sets):
+        scores = {key: sum(counts.get(t, 0) for t in types) for key, types in sets.items()}
+        total = sum(scores.values())
+        best = max(scores, key=scores.get)
+        if total >= cls.IDENTITY_TYPE_MINIMUM and scores[best] >= cls.IDENTITY_TYPE_SHARE * total:
+            return best
+        return None
+
+    def identity_sources(self):
+        """Board type and platform as each source gives them, in the order
+        they are trusted: a list of (source, board, platform), None where a
+        source gives nothing.
+        - 'header': the header's own MBB or BMS (LogFile.get_header_log_type),
+          else MBB when the classic MBB header block is found (a valid VIN at
+          a classic offset, or the shifted block); log_info.platform.
+        - 'entry types': the decoded entries' types (IDENTITY_BOARD_TYPES).
+        - 'layout': the FST/Gen3 layout (the system information entry first,
+          or the BMS page marker, which only a BMS writes) or the classic
+          event log header (0xa2a2a2a2).
+        - 'file name': its MBB or BMS mark."""
+        if getattr(self, '_identity_sources', None) is not None:
+            return self._identity_sources
+        lf = self.log_file
+        raw = lf.raw()
+        header_board = lf.get_header_log_type()
+        if header_board is None and (lf.has_classic_vin or getattr(self, 'shifted_classic_header', False)):
+            header_board = LogFile.log_type_mbb
+        header_platform = (getattr(self, 'header_json_fields', None) or {}).get('platform')
+        counts = collections.Counter()
+        for entry in self._get_processed_entries() or []:
+            try:
+                counts[int(entry.message_type, 16)] += 1
+            except (TypeError, ValueError):
+                pass
+        by_types = self._identity_from_counts(counts, self.IDENTITY_BOARD_TYPES)
+        type_platform = self._identity_from_counts(counts, self.IDENTITY_PLATFORM_TYPES)
+        paged = Gen2.is_paged_bms_format(raw)
+        if Gen2.is_fst_platform_file(raw) or paged:
+            layout_platform = 'gen3'
+        elif b'\xa2\xa2\xa2\xa2' in raw:
+            layout_platform = 'legacy'
+        else:
+            layout_platform = None
+        self._identity_sources = [
+            ('header', header_board, header_platform),
+            ('entry types', by_types[1] if by_types else None, type_platform),
+            ('layout', LogFile.log_type_bms if paged else None, layout_platform),
+            ('file name', lf.get_filename_log_type(), None),
+        ]
+        return self._identity_sources
+
+    def settled_identity(self):
+        """Board type and platform from identity_sources: the value the
+        header, the entry types and the layout give, when those that give one
+        agree; the file name's mark only when none of them gives a board type.
+        Returns board, platform (None when not settled), board_from and
+        platform_from (the sources that gave them) and unclear (a message
+        when sources disagree, else None)."""
+        if getattr(self, '_settled_identity', None) is not None:
+            return self._settled_identity
+        sources = self.identity_sources()
+        result = {'board': None, 'platform': None, 'board_from': [], 'platform_from': [], 'unclear': None}
+        problems = []
+        for key, index in (('board', 1), ('platform', 2)):
+            given = [(s[0], s[index]) for s in sources if s[index] is not None and s[0] != 'file name']
+            values = {v for _n, v in given}
+            if len(values) > 1:
+                problems.append('%s: %s' % ('board type' if key == 'board' else 'platform',
+                                            ', '.join('%s says %s' % (n, v) for n, v in given)))
+                continue
+            if values:
+                result[key] = values.pop()
+                result[key + '_from'] = [n for n, _v in given]
+            elif key == 'board' and sources[3][1] is not None:
+                result[key] = sources[3][1]
+                result[key + '_from'] = ['file name']
+        if problems:
+            result['unclear'] = '; '.join(problems)
+        self._settled_identity = result
+        return result
+
+    def output_log_type(self):
+        """The board type the title and JSON metadata show: LogFile.log_type,
+        or, where that is Unknown Type, the board the header block, the entry
+        types or the layout settle (not the file name alone)."""
+        if getattr(self, 'merged_identity', None):
+            return self.merged_identity['board']
+        log_type = self.log_file.log_type
+        if log_type == LogFile.log_type_unknown:
+            settled = self.settled_identity()
+            if settled['board'] and settled['board_from'] != ['file name']:
+                return settled['board']
+        return log_type
+
+    def output_platform(self):
+        """log_info.platform as the output shows it: the header's, or, where
+        the header gives none, the platform the entry types or layout settle."""
+        if getattr(self, 'merged_identity', None):
+            return self.merged_identity['platform']
+        platform = (getattr(self, 'header_json_fields', None) or {}).get('platform')
+        if platform is None:
+            platform = self.settled_identity()['platform']
+        return platform
 
     @classmethod
     def output_line_number_field(cls, line: int):
@@ -10252,7 +10409,7 @@ class LogData(object):
             def write_line(text=None):
                 f.write(text + '\n' if text else '\n')
 
-            write_line('Zero ' + self.log_file.log_type + ' log')
+            write_line('Zero ' + self.output_log_type() + ' log')
             write_line()
 
             for k, v in self.header_info.items():
@@ -10935,6 +11092,8 @@ def merge_log_data(logs, stats=None):
     base = singles[order[-1]]
     merged = copy.copy(base)
     merged.merge_sources = singles
+    # the board type and platform check_same_board settled for every file
+    merged.merged_identity = {key: singles[0].settled_identity()[key] for key in ('board', 'platform')}
     merged.header_info = OrderedDict(base.header_info)
     for k in reversed(order[:-1]):
         for key, value in singles[k].header_info.items():
@@ -10956,7 +11115,7 @@ def merge_log_data(logs, stats=None):
         # each file's own header, as its single-file output gives it, so that
         # a replaced board or pack and firmware updates show file by file
         li = s.log_info_fields()
-        info['serial'] = li['bms_serial_number'] if s.log_file.log_type == LogFile.log_type_bms else li['serial_number']
+        info['serial'] = li['bms_serial_number'] if s.settled_identity()['board'] == LogFile.log_type_bms else li['serial_number']
         if li.get('pack_serial_number') not in (None, '', 'Unknown'):
             info['pack_serial'] = li['pack_serial_number']
         for key in ('firmware_rev', 'board_rev', 'model'):
@@ -11132,10 +11291,15 @@ def check_same_board(logs):
         if i['vin'] is None:
             raise MergeRefusedError('Cannot merge %s: it has no VIN in its header and no valid VIN in its name, '
                                     'so it cannot be shown to be the same bike' % name)
+        if i['unclear']:
+            raise MergeRefusedError('Cannot merge %s: what it holds is unclear, its records disagree (%s)'
+                                    % (name, i['unclear']))
         if i['board'] not in (LogFile.log_type_mbb, LogFile.log_type_bms):
-            raise MergeRefusedError('Cannot merge %s: its board type (MBB or BMS) is unknown' % name)
+            raise MergeRefusedError('Cannot merge %s: its board type (MBB or BMS) is unknown; its header, its '
+                                    'entry types, its layout and its file name do not say' % name)
         if i['platform'] is None:
-            raise MergeRefusedError('Cannot merge %s: its platform is unknown' % name)
+            raise MergeRefusedError('Cannot merge %s: its platform (legacy or Gen3) is unknown; its header, its '
+                                    'entry types and its layout do not say' % name)
     first_name, first = ids[0]
     for name, i in ids[1:]:
         if i['vin'] != first['vin']:
